@@ -44,6 +44,13 @@
   .swap .why strong { color: var(--ink); }
   .swap .why b { font-weight: 600; font-variant-numeric: tabular-nums; }
   .swap .why .up { color: var(--pitch); } .swap .why .down { color: var(--rival); }
+  .swap .alts { grid-column: 1 / -1; margin-top: 6px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .swap .alts .atitle { font-weight: 600; margin-bottom: 4px; }
+  .swap .alt { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 6px 0; }
+  .swap .alt .altscore { font-family: var(--display); font-weight: 600; font-size: 1.5rem; color: var(--muted); min-width: 2ch; }
+  .swap .alt .altname { min-width: 0; }
+  .swap .alt .altlift { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .swap .alt .altlift.up { color: var(--pitch); }
   .swap .why.hold, .swap .why.call, .swap .why.new { border-left: 3px solid var(--amber); padding-left: 10px; }
   .swap .why.let_go { border-left: 3px solid var(--muted); padding-left: 10px; }
   .keepbar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 0 0 12px; font-size: .9rem; }
@@ -149,9 +156,9 @@
     font-size: .95rem; }
   .cplayer .none { grid-column: 1 / -1; color: var(--muted); font-size: .9rem; }
   .cplayer .fit { color: var(--rival); font-size: .85rem; }
-  .cplayer details.more { grid-column: 1 / -1; }
-  .cplayer details.more summary { cursor: pointer; color: var(--pitch); font-size: .85rem; font-weight: 600; padding: 2px 0; }
-  .cplayer details.more .idea { margin-top: 4px; }
+  .cplayer .more { grid-column: 1 / -1; margin-top: 2px; padding-left: 12px; border-left: 3px solid var(--line); }
+  .cplayer .more .mlabel { color: var(--muted); font-size: .85rem; font-weight: 600; margin: 2px 0; }
+  .cplayer .more .idea { margin-top: 4px; }
   .cplayer a.btn { text-decoration: none; }
   .shift { font-weight: 600; font-variant-numeric: tabular-nums; }
   .shift.up { color: var(--pitch); } .shift.down { color: var(--rival); }
@@ -265,7 +272,7 @@
 
     <section id="clubs" class="hidden">
       <h2>Players by club</h2>
-      <p class="sub">Open a club to see its whole squad. A free agent shows the claim that lifts your best eleven most (who you'd drop and what it does for you), and a player another manager owns shows the one-for-one trade that helps you most and what it does to them. If you'd rather drop or give someone else, open the other options under it. Changes are in best-eleven strength, the same number League squads shows.</p>
+      <p class="sub">Open a club to see its whole squad. A free agent shows the claim that lifts your best eleven most (who you'd drop and what it does for you), and a player another manager owns shows the one-for-one trade that helps you most and what it does to them. If you'd rather drop or give someone else, the other options are listed under it. Changes are in best-eleven strength, the same number League squads shows.</p>
       <div class="controls">
         <div class="tabs" id="clubSort" role="group" aria-label="Order clubs by">
           <button type="button" data-sort="az" aria-pressed="true">A–Z</button>
@@ -479,13 +486,21 @@ function xiNote(s, drop) {
     + `Strength ${s.xi_before.toFixed(1)} → ${s.xi_after.toFixed(1)} (${sign}${Math.abs(change).toFixed(1)}).</div>`;
 }
 
-// other players I could drop for the same claim (alternatives in app.py), with what each does to my best eleven
+// other players I could drop for the same claim (alternatives in app.py): one row each, with what it does to my best eleven
 function altNote(s) {
   if (!s.alternatives || !s.alternatives.length) return "";
   const sgn = v => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}`;
-  const items = s.alternatives.map(o => `<strong>${esc(o.drop_name)}</strong> <span class="pos">rated ${o.drop_score.toFixed(0)}</span> `
-    + `<b class="${o.small ? "" : "up"}">${sgn(o.me)}</b>${o.small ? " <span class=\"pos\">(small lift)</span>" : ""}`);
-  return `<div class="why alt"><strong>Or drop instead:</strong> ${items.join(" · ")}</div>`;
+  const rows = s.alternatives.map(o => {
+    const p = player(o.drop);
+    const small = o.small ? ` <span class="pos" title="Still an upgrade, but it lifts your best eleven by less than half a point">small lift</span>` : "";
+    return `<div class="alt">
+      <span class="altscore">${o.drop_score.toFixed(0)}</span>
+      <span class="altname"><strong>${esc(o.drop_name)}</strong> <span class="pos">${p.pos}, ${esc(p.team)}</span></span>
+      ${fixStrip(p)}
+      <span class="altlift ${o.small ? "" : "up"}">Your best eleven ${sgn(o.me)}</span>${small}
+    </div>`;
+  }).join("");
+  return `<div class="alts"><div class="atitle">Or drop instead</div>${rows}</div>`;
 }
 
 // "No move needed" box above the swaps when none of them is worth doing (waiver_verdict in app.py)
@@ -715,13 +730,13 @@ function claimRowHtml(o, fit) {
     </div>`;
 }
 
-// a free agent: the best claim first, and the other players I could drop instead under "other options"
+// a free agent: the best claim first, and the other players I could drop instead under "Other options"
 function claimHtml(p) {
   const fit = p.chance < 100 ? `<span class="fit">${esc(p.news || `${p.chance}% chance of playing`)}</span>` : "";
   if (!p.claim) return `<div class="none">Wouldn't improve your best eleven. ${fit}</div>`;
   const [first, ...rest] = p.claim.options?.length ? p.claim.options : [p.claim];
   const more = rest.length
-    ? `<details class="more"><summary>${rest.length} other ${rest.length === 1 ? "option" : "options"}</summary>${rest.map(o => claimRowHtml(o, "")).join("")}</details>` : "";
+    ? `<div class="more"><div class="mlabel">Other ${rest.length === 1 ? "option" : "options"}</div>${rest.map(o => claimRowHtml(o, "")).join("")}</div>` : "";
   return claimRowHtml(first, fit) + more;
 }
 
@@ -742,12 +757,12 @@ function offerRowHtml(p, o) {
     </div>`;
 }
 
-// another manager's player: my best one-for-one offer first, and the other players I could give under "other options"
+// another manager's player: my best one-for-one offer first, and the other players I could give under "Other options"
 function tradeIdeaHtml(p) {
   const [first, ...rest] = p.offers?.length ? p.offers : p.idea ? [p.idea] : [];
   if (!first) return `<div class="none">No one-for-one offer lifts your best eleven.</div>`;
   const more = rest.length
-    ? `<details class="more"><summary>${rest.length} other ${rest.length === 1 ? "option" : "options"}</summary>${rest.map(o => offerRowHtml(p, o)).join("")}</details>` : "";
+    ? `<div class="more"><div class="mlabel">Other ${rest.length === 1 ? "option" : "options"}</div>${rest.map(o => offerRowHtml(p, o)).join("")}</div>` : "";
   return offerRowHtml(p, first) + more;
 }
 
