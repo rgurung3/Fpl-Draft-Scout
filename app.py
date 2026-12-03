@@ -384,6 +384,7 @@ PAIRS_PER_POSITION = 2
 MAX_TARGETS = 5
 WORTH_XI_GAIN = 0.5          # a swap is "worth doing" if it lifts my best-eleven strength by at least this
 MAX_WORTH_DOING = 2          # and at most this many swaps are marked worth doing (the biggest lift first)
+DROP_OPTIONS = 3             # a claim lists up to this many players I could drop for him (weakest first)
 SMALL_SAMPLE_MINUTES = 300   # a player with fewer minutes than this gets a "too early to trust" note
 RECENT_GAMEWEEKS = 4         # how many gameweeks of minutes to show for the players in a swap
 # A note on a player we suggest dropping: he scored this many points in one of the last HOLD_SEASONS
@@ -501,6 +502,27 @@ def strength_after_swap(players, me, drop, claim):
     swapped = [{**p, "owner": None} if p["id"] == drop["id"]
                else {**p, "owner": me} if p["id"] == claim["id"] else p for p in players]
     return squad_strength(swapped, me)["strength"]
+
+
+def drop_options(players, me, claim, mine, before, keep=(), limit=DROP_OPTIONS):
+    """
+    Who I could drop to claim `claim` (a free agent), best option first: up to `limit` of my
+    players in his position who he rates higher than, never one in `keep`, weakest first.
+    Dropping a weaker player never leaves a weaker best eleven than dropping a stronger one,
+    so weakest first is also biggest lift first, and the first option is the usual waiver drop.
+
+    Each option is {drop, drop_name, drop_score, me, small}: me is the lift to my best-eleven
+    strength (`before` is my strength now), rounded to 0.1 the way a waiver card shows it, and
+    small is True when that lift is under WORTH_XI_GAIN (a weaker choice, but still an upgrade).
+    """
+    candidates = sorted((p for p in mine if p["pos"] == claim["pos"] and p["id"] not in keep
+                         and p["score"] < claim["score"]), key=lambda p: (p["score"], p["id"]))
+    options = []
+    for drop in candidates[:limit]:
+        lift = round(strength_after_swap(players, me, drop, claim) - before, 1)
+        options.append({"drop": drop["id"], "drop_name": drop["name"], "drop_score": drop["score"],
+                        "me": lift, "small": lift < WORTH_XI_GAIN})
+    return options
 
 
 def recent_minutes(ids, current_gw):
@@ -753,8 +775,11 @@ def waiver_targets(players, me, keep=()):
             fit = by_score(p for p in free if p["pos"] == claim["pos"]
                            and p["chance"] == 100 and p["id"] not in claimed)
             backup = fit[0]["id"] if fit else None
+        # other players I could drop for the same claim (the card's own drop left out)
+        options = drop_options(players, me, claim, mine, before["strength"], keep, DROP_OPTIONS + 1)
+        others = [o for o in options if o["drop"] != s["drop"]["id"]][:DROP_OPTIONS - 1]
         targets.append({"drop": s["drop"]["id"], "claim": claim["id"],
-                        "gain": s["gain"], "backup": backup,
+                        "gain": s["gain"], "backup": backup, "alternatives": others,
                         "why": swap_reasons(s["drop"], claim),
                         "small_sample": small_samples([s["drop"], claim]),
                         "drop_in_xi": s["drop"]["id"] in before["best_xi"],
@@ -883,6 +908,7 @@ def week_lineups(players, me, next_gw):
 
 TRADE_MIN_GAIN = 0.5  # my best-eleven strength must rise this much for a trade to count as better
 FAIR_MARGIN = 0.5     # a trade is fair if their best-eleven strength drops by no more than this
+TRADE_OPTIONS = 3     # a trade idea lists up to this many players I could give for him (biggest lift first)
 
 TRADE_MESSAGES = {
     "good_and_fair": "Good for you and fair: worth offering.",
@@ -992,65 +1018,72 @@ def evaluate_trade(players, me, them, give, get):
             "me": mine, "them": theirs}
 
 
-def best_offer(players, me, target, mine):
+def best_offers(players, me, target, mine, keep=(), limit=TRADE_OPTIONS):
     """
-    My best 1-for-1 offer for `target` (a player another manager owns): the one of
-    my players in his position that lifts my best eleven most. If two lift it the
-    same, the one that costs them least wins, then the lower-rated player. Returns
-    None if no offer lifts my team by at least TRADE_MIN_GAIN.
+    My 1-for-1 offers for `target` (a player another manager owns), best first: each of my
+    players in his position (never one in `keep`) that lifts my best eleven, up to `limit`.
+    Biggest lift first; if two lift it the same, the one that costs them least comes first,
+    then the lower-rated player. Each is {give, give_name, me, them, verdict, small}, where
+    small is True for a lift under TRADE_MIN_GAIN (a weaker choice than the first offer).
+    Returns [] if even the best offer lifts my team by less than TRADE_MIN_GAIN.
     """
-    best = None
+    found = []
     for give in mine:
-        if give["pos"] != target["pos"]:
+        if give["pos"] != target["pos"] or give["id"] in keep:
             continue
         result = evaluate_trade(players, me, target["owner"], [give["id"]], [target["id"]])
+        if result["me"]["change"] <= 0:
+            continue
         key = (result["me"]["change"], result["them"]["change"], -give["score"])
-        if best is None or key > best[0]:
-            best = (key, give, result)
-    if best is None or best[2]["me"]["change"] < TRADE_MIN_GAIN:
-        return None
-    _key, give, result = best
-    return {"give": give["id"], "give_name": give["name"], "me": result["me"]["change"],
-            "them": result["them"]["change"], "verdict": result["verdict"]}
+        found.append((key, give, result))
+    found.sort(key=lambda f: f[0], reverse=True)   # a tie keeps the lower player ID first
+    if not found or found[0][2]["me"]["change"] < TRADE_MIN_GAIN:
+        return []
+    return [{"give": give["id"], "give_name": give["name"], "me": result["me"]["change"],
+             "them": result["them"]["change"], "verdict": result["verdict"],
+             "small": result["me"]["change"] < TRADE_MIN_GAIN}
+            for _key, give, result in found[:limit]]
 
 
 def claim_idea(players, me, target, mine, before, keep=()):
     """
     What claiming `target` (a free agent) would do for me: drop my weakest player
     in his position (skipping `keep`, like a waiver swap does) and add him. Dropping
-    the weakest always leaves the best squad, so there is nothing else to try. The
-    lift is worked out like a waiver swap's (strength_after_swap minus `before`, my
-    strength now), so the numbers match the cards at the top of the page. Returns
-    None if he couldn't beat anyone I'd drop, or the lift is under WORTH_XI_GAIN.
+    the weakest always leaves the best squad, so that is the main claim. The lift is
+    worked out like a waiver swap's (strength_after_swap minus `before`, my strength
+    now), so the numbers match the cards at the top of the page. Returns None if he
+    couldn't beat anyone I'd drop, or the lift is under WORTH_XI_GAIN.
+
+    The claim also carries "options": the other players I could drop instead (see
+    drop_options), the main drop first, so I can pick the one I'd rather lose.
     """
-    options = [p for p in mine if p["pos"] == target["pos"] and p["id"] not in keep]
-    if not options:
+    options = drop_options(players, me, target, mine, before, keep)
+    if not options or options[0]["me"] < WORTH_XI_GAIN:
         return None
-    drop = min(options, key=lambda p: (p["score"], p["id"]))
-    if drop["score"] >= target["score"]:
-        return None
-    lift = round(strength_after_swap(players, me, drop, target) - before, 1)
-    if lift < WORTH_XI_GAIN:
-        return None
-    return {"drop": drop["id"], "drop_name": drop["name"], "me": lift}
+    best = options[0]
+    return {"drop": best["drop"], "drop_name": best["drop_name"], "me": best["me"], "options": options}
 
 
 def trade_ideas(players, me, managers, keep=()):
     """
     Every Premier League club's whole squad, with who owns each player and what
     he could do for me. For each player another manager owns, my best 1-for-1
-    trade to get him (see best_offer); for each free agent, the claim that helps
-    me most (see claim_idea). My own players get neither. Bigger trades are built
-    by hand in the analyzer. Players in `keep` are never suggested as a drop.
+    trades to get him (see best_offers: the best one is "idea", up to TRADE_OPTIONS
+    are in "offers"); for each free agent, the claim that helps me most, with the
+    other players I could drop instead (see claim_idea). My own players get neither.
+    Bigger trades are built by hand in the analyzer. Players in `keep` are never
+    suggested as a drop or as a player to give.
 
     Returns {"me": my team ID, "clubs": [{"club": "ARS", "best_gain": the biggest
     lift among the club's trade ideas or None, "best_claim": the biggest lift
     among its claims or None, "players": [...]}]}, clubs A-Z and players in squad
     order (GKP first), best first. Each player is {id, name, pos, score, total,
-    chance, news, owner, owner_name, mine, idea, claim}; idea is None or {give,
-    give_name, me, them, verdict}, where me and them are the change in each best
-    eleven's strength and verdict is the same one the analyzer would give; claim
-    is None or {drop, drop_name, me}, the change in my best eleven's strength.
+    chance, news, owner, owner_name, mine, idea, offers, claim}; idea is None or {give,
+    give_name, me, them, verdict, small}, where me and them are the change in each best
+    eleven's strength and verdict is the same one the analyzer would give; offers is
+    the list of such ideas, best first (idea is its first), [] if there is none; claim
+    is None or {drop, drop_name, me, options}, the change in my best eleven's strength
+    with the main drop, and options the players I could drop instead (see drop_options).
     """
     names = {m["entry_id"]: m["team_name"] for m in managers}
     mine = sorted((p for p in players if p["owner"] == me), key=lambda p: p["id"])
@@ -1067,11 +1100,12 @@ def trade_ideas(players, me, managers, keep=()):
         rows = []
         for p in squad:
             other = p["owner"] is not None and p["owner"] != me
+            offers = best_offers(players, me, p, mine, keep) if other else []
             rows.append({"id": p["id"], "name": p["name"], "pos": p["pos"], "score": p["score"],
                          "total": p["total"], "chance": p["chance"], "news": p.get("news", ""),
                          "owner": p["owner"], "owner_name": names.get(p["owner"]),
                          "mine": p["owner"] == me,
-                         "idea": best_offer(players, me, p, mine) if other else None,
+                         "idea": offers[0] if offers else None, "offers": offers,
                          "claim": claim_idea(players, me, p, mine, before, keep)
                          if p["owner"] is None else None})
         gains = [r["idea"]["me"] for r in rows if r["idea"]]

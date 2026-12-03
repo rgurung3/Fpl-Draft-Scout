@@ -149,11 +149,15 @@
     font-size: .95rem; }
   .cplayer .none { grid-column: 1 / -1; color: var(--muted); font-size: .9rem; }
   .cplayer .fit { color: var(--rival); font-size: .85rem; }
+  .cplayer details.more { grid-column: 1 / -1; }
+  .cplayer details.more summary { cursor: pointer; color: var(--pitch); font-size: .85rem; font-weight: 600; padding: 2px 0; }
+  .cplayer details.more .idea { margin-top: 4px; }
   .cplayer a.btn { text-decoration: none; }
   .shift { font-weight: 600; font-variant-numeric: tabular-nums; }
   .shift.up { color: var(--pitch); } .shift.down { color: var(--rival); }
   #clubs .tag { padding: 0 8px; border: 1px solid var(--muted); border-radius: 999px; font-size: .8rem; font-weight: 600; }
   #clubs .tag.fair { border-color: var(--pitch); color: var(--pitch); }
+  #clubs .tag.small { color: var(--muted); }
   #clubs .tag.unfair { border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
 
   /* fixture strip */
@@ -261,7 +265,7 @@
 
     <section id="clubs" class="hidden">
       <h2>Players by club</h2>
-      <p class="sub">Open a club to see its whole squad. A free agent shows the claim that lifts your best eleven most (who you'd drop and what it does for you), and a player another manager owns shows the one-for-one trade that helps you most and what it does to them. Changes are in best-eleven strength, the same number League squads shows.</p>
+      <p class="sub">Open a club to see its whole squad. A free agent shows the claim that lifts your best eleven most (who you'd drop and what it does for you), and a player another manager owns shows the one-for-one trade that helps you most and what it does to them. If you'd rather drop or give someone else, open the other options under it. Changes are in best-eleven strength, the same number League squads shows.</p>
       <div class="controls">
         <div class="tabs" id="clubSort" role="group" aria-label="Order clubs by">
           <button type="button" data-sort="az" aria-pressed="true">A–Z</button>
@@ -352,6 +356,7 @@ function linkQuery() {
 // a link to another page (/trade or /banter) for the league on screen: team, league and view carry over
 function pageLink(path) {
   const params = new URLSearchParams({ team: state.team, league: DATA.league_id, view: DATA.view });
+  if (path === "/trade" && DATA.keep.length) params.set("keep", DATA.keep.join(","));   // Keep protects players from being offered
   return path + "?" + params;
 }
 
@@ -474,6 +479,15 @@ function xiNote(s, drop) {
     + `Strength ${s.xi_before.toFixed(1)} → ${s.xi_after.toFixed(1)} (${sign}${Math.abs(change).toFixed(1)}).</div>`;
 }
 
+// other players I could drop for the same claim (alternatives in app.py), with what each does to my best eleven
+function altNote(s) {
+  if (!s.alternatives || !s.alternatives.length) return "";
+  const sgn = v => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}`;
+  const items = s.alternatives.map(o => `<strong>${esc(o.drop_name)}</strong> <span class="pos">rated ${o.drop_score.toFixed(0)}</span> `
+    + `<b class="${o.small ? "" : "up"}">${sgn(o.me)}</b>${o.small ? " <span class=\"pos\">(small lift)</span>" : ""}`);
+  return `<div class="why alt"><strong>Or drop instead:</strong> ${items.join(" · ")}</div>`;
+}
+
 // "No move needed" box above the swaps when none of them is worth doing (waiver_verdict in app.py)
 function verdictBanner() {
   if (DATA.waiver_verdict !== "none") return "";
@@ -494,7 +508,7 @@ function renderSwaps() {
   // players you've chosen to keep: the server skips them when picking who to drop
   const kept = DATA.keep.map(player);
   $("keepBar").classList.toggle("hidden", !kept.length);
-  $("keepBar").innerHTML = kept.length ? "Keeping (never suggested as a drop): "
+  $("keepBar").innerHTML = kept.length ? "Keeping (never suggested as a drop or a player to give): "
     + kept.map(p => `<button type="button" data-unkeep="${p.id}" title="Stop keeping ${esc(p.name)}">${esc(p.name)} ✕</button>`).join("") : "";
   // the server works out the swaps (see waiver_targets in app.py); this just draws them
   $("swaps").innerHTML = verdictBanner() + DATA.waiver_targets.map(s => {
@@ -512,6 +526,7 @@ function renderSwaps() {
       ${whyNote(s)}
       ${recentNote(s, drop, claim)}
       ${xiNote(s, drop)}
+      ${altNote(s)}
       ${riskNote(s)}
     </div>`;
   }).join("");
@@ -688,35 +703,52 @@ async function loadClubs() {
   }
 }
 
-// a free agent: who I'd drop to claim him and what it does for my best eleven
-function claimHtml(p) {
-  const fit = p.chance < 100 ? `<span class="fit">${esc(p.news || `${p.chance}% chance of playing`)}</span>` : "";
-  if (!p.claim) return `<div class="none">Wouldn't improve your best eleven. ${fit}</div>`;
+// one way to claim a free agent: who I'd drop and what it does for my best eleven
+function claimRowHtml(o, fit) {
+  const small = o.small ? `<span class="tag small" title="Still an upgrade, but it lifts your best eleven by less than half a point">Small lift</span>` : "";
   return `
     <div class="idea">
-      <span>Claim, drop <strong>${esc(p.claim.drop_name)}</strong></span>
-      <span class="shift up">You ${signed(p.claim.me)}</span>
+      <span>Claim, drop <strong>${esc(o.drop_name)}</strong></span>
+      <span class="shift up">You ${signed(o.me)}</span>
+      ${small}
       ${fit}
     </div>`;
 }
 
-// another manager's player: my best one-for-one offer, with both sides' change
-function tradeIdeaHtml(p) {
-  const idea = p.idea;
-  if (!idea) return `<div class="none">No one-for-one offer lifts your best eleven.</div>`;
-  const fair = idea.verdict === "good_and_fair";
-  const tag = fair ? `<span class="tag fair" title="Their team doesn't lose much">Fair</span>`
+// a free agent: the best claim first, and the other players I could drop instead under "other options"
+function claimHtml(p) {
+  const fit = p.chance < 100 ? `<span class="fit">${esc(p.news || `${p.chance}% chance of playing`)}</span>` : "";
+  if (!p.claim) return `<div class="none">Wouldn't improve your best eleven. ${fit}</div>`;
+  const [first, ...rest] = p.claim.options?.length ? p.claim.options : [p.claim];
+  const more = rest.length
+    ? `<details class="more"><summary>${rest.length} other ${rest.length === 1 ? "option" : "options"}</summary>${rest.map(o => claimRowHtml(o, "")).join("")}</details>` : "";
+  return claimRowHtml(first, fit) + more;
+}
+
+// one offer for another manager's player: who I'd give, both sides' change and whether it's fair
+function offerRowHtml(p, o) {
+  const tag = o.small ? `<span class="tag small" title="Still lifts your best eleven, but by less than half a point">Small lift</span>`
+    : o.verdict === "good_and_fair" ? `<span class="tag fair" title="Their team doesn't lose much">Fair</span>`
     : `<span class="tag unfair" title="Their team gets noticeably weaker, so expect a no">They'd lose</span>`;
   // the trade page opens with this trade ticked and checked
-  const href = `${pageLink("/trade")}&with=${p.owner}&give=${idea.give}&get=${p.id}`;
+  const href = `${pageLink("/trade")}&with=${p.owner}&give=${o.give}&get=${p.id}`;
   return `
     <div class="idea">
-      <span>Give <strong>${esc(idea.give_name)}</strong></span>
-      <span class="shift ${idea.me > 0 ? "up" : "down"}">You ${signed(idea.me)}</span>
-      <span class="shift ${idea.them > 0 ? "up" : idea.them < 0 ? "down" : ""}">Them ${signed(idea.them)}</span>
+      <span>Give <strong>${esc(o.give_name)}</strong></span>
+      <span class="shift ${o.me > 0 ? "up" : "down"}">You ${signed(o.me)}</span>
+      <span class="shift ${o.them > 0 ? "up" : o.them < 0 ? "down" : ""}">Them ${signed(o.them)}</span>
       ${tag}
       <a class="btn ghost" href="${esc(href)}">Check this trade</a>
     </div>`;
+}
+
+// another manager's player: my best one-for-one offer first, and the other players I could give under "other options"
+function tradeIdeaHtml(p) {
+  const [first, ...rest] = p.offers?.length ? p.offers : p.idea ? [p.idea] : [];
+  if (!first) return `<div class="none">No one-for-one offer lifts your best eleven.</div>`;
+  const more = rest.length
+    ? `<details class="more"><summary>${rest.length} other ${rest.length === 1 ? "option" : "options"}</summary>${rest.map(o => offerRowHtml(p, o)).join("")}</details>` : "";
+  return offerRowHtml(p, first) + more;
 }
 
 function clubPlayerHtml(p) {

@@ -61,7 +61,11 @@
   .cplayer .idea { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
     font-size: .95rem; }
   .cplayer .none { grid-column: 1 / -1; color: var(--muted); font-size: .9rem; }
+  .cplayer details.more { grid-column: 1 / -1; }
+  .cplayer details.more summary { cursor: pointer; color: var(--pitch); font-size: .85rem; font-weight: 600; padding: 2px 0; }
+  .cplayer details.more .idea { margin-top: 4px; }
   .tag { padding: 0 8px; border: 1px solid var(--muted); border-radius: 999px; font-size: .8rem; font-weight: 600; }
+  .tag.small { color: var(--muted); }
   .tag.fair { border-color: var(--pitch); color: var(--pitch); }
   .tag.unfair { border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
   @media (max-width: 640px) { .tradecols, .tsides { grid-template-columns: 1fr; } }
@@ -88,7 +92,7 @@
     </div>
     <section id="ideas" class="hidden">
       <h2>Trade ideas by club</h2>
-      <p class="sub">Open a club to see its whole squad and who owns each player. For a player another manager owns you'll see the one-for-one offer that lifts your best eleven most, and what it does to theirs. Free agents are for waivers, not trades (the main page's Players by club shows the claim for each). For anything bigger, build the trade below.</p>
+      <p class="sub">Open a club to see its whole squad and who owns each player. For a player another manager owns you'll see the one-for-one offer that lifts your best eleven most, and what it does to theirs; if you'd rather give someone else, open the other options under it. A player you've pressed Keep on (main page) is never offered. Free agents are for waivers, not trades (the main page's Players by club shows the claim for each). For anything bigger, build the trade below.</p>
       <div class="controls">
         <div class="tabs" id="ideaSort" role="group" aria-label="Order clubs by">
           <button type="button" data-sort="az" aria-pressed="true">A–Z</button>
@@ -136,6 +140,7 @@ const leagueId = fromLink.get("league");
 const wanted = /^[0-9]+$/.test(fromLink.get("with") || "") ? Number(fromLink.get("with")) : null;
 const idList = text => (text || "").split(",").filter(s => /^[0-9]+$/.test(s)).map(Number);
 let linkGive = idList(fromLink.get("give")), linkGet = idList(fromLink.get("get"));   // used once, on arrival
+const keepIds = idList(fromLink.get("keep"));   // players pressed Keep on the main page: never offered in a trade idea
 state.view = fromLink.get("view") === "season" ? "season" : "week";
 
 async function loadTeam(view = state.view) {
@@ -153,8 +158,10 @@ async function loadTeam(view = state.view) {
     state.me = j.me; state.view = j.view;
     // keep the address bar shareable, with the league and view that are on screen
     const params = new URLSearchParams({ team: teamId, league: j.league_id, view: j.view });
+    if (keepIds.length) params.set("keep", keepIds.join(","));
     history.replaceState(null, "", "?" + params);
     const back = new URLSearchParams({ team: teamId, league: j.league_id, view: j.view });
+    if (keepIds.length) back.set("keep", keepIds.join(","));
     $("backLink").href = "/?" + back;
     render();
   } catch (e) {
@@ -238,6 +245,7 @@ async function loadIdeas() {
   const request = ++ideasRequest;
   $("ideasBody").innerHTML = `<p class="sub">Finding trade ideas…</p>`;
   const params = new URLSearchParams({ league: DATA.league_id, view: DATA.view });
+  if (keepIds.length) params.set("keep", keepIds.join(","));
   try {
     let r;
     try { r = await fetch(`/api/team/${teamId}/trade-ideas?${params}`); }
@@ -256,20 +264,29 @@ async function loadIdeas() {
 
 const signed = v => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)}`;
 
-function ideaHtml(p) {
-  const idea = p.idea;
-  if (!idea) return `<div class="none">No one-for-one offer lifts your best eleven.</div>`;
-  const fair = idea.verdict === "good_and_fair";
-  const tag = fair ? `<span class="tag fair" title="Their team doesn't lose much">Fair</span>`
+// one offer: who I'd give, both sides' change and whether it's fair
+function offerHtml(p, o) {
+  const fair = o.verdict === "good_and_fair";
+  const tag = o.small ? `<span class="tag small" title="Still lifts your best eleven, but by less than half a point">Small lift</span>`
+    : fair ? `<span class="tag fair" title="Their team doesn't lose much">Fair</span>`
     : `<span class="tag unfair" title="Their team gets noticeably weaker, so expect a no">They'd lose</span>`;
   return `
     <div class="idea">
-      <span>Give <strong>${esc(idea.give_name)}</strong></span>
-      <span class="shift ${idea.me > 0 ? "up" : "down"}">You ${signed(idea.me)}</span>
-      <span class="shift ${idea.them > 0 ? "up" : idea.them < 0 ? "down" : ""}">Them ${signed(idea.them)}</span>
+      <span>Give <strong>${esc(o.give_name)}</strong></span>
+      <span class="shift ${o.me > 0 ? "up" : "down"}">You ${signed(o.me)}</span>
+      <span class="shift ${o.them > 0 ? "up" : o.them < 0 ? "down" : ""}">Them ${signed(o.them)}</span>
       ${tag}
-      <button class="btn ghost" type="button" data-with="${p.owner}" data-give="${idea.give}" data-get="${p.id}">Check this trade</button>
+      <button class="btn ghost" type="button" data-with="${p.owner}" data-give="${o.give}" data-get="${p.id}">Check this trade</button>
     </div>`;
+}
+
+// the best offer first, and the other players I could give under "other options"
+function ideaHtml(p) {
+  const [first, ...rest] = p.offers?.length ? p.offers : p.idea ? [p.idea] : [];
+  if (!first) return `<div class="none">No one-for-one offer lifts your best eleven.</div>`;
+  const more = rest.length
+    ? `<details class="more"><summary>${rest.length} other ${rest.length === 1 ? "option" : "options"}</summary>${rest.map(o => offerHtml(p, o)).join("")}</details>` : "";
+  return offerHtml(p, first) + more;
 }
 
 function clubPlayerHtml(p) {

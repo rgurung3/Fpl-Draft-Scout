@@ -1719,6 +1719,7 @@ def test_trade_ideas_endpoint(two_managers, monkeypatch):
     target = idea_for(data, 2)
     assert target["owner_name"] == "Rival FC"
     assert target["idea"]["give"] == 1 and target["idea"]["me"] >= app.TRADE_MIN_GAIN
+    assert target["offers"] == [target["idea"]]       # one player to give here, so one offer
     assert idea_for(data, 1)["mine"]
     assert idea_for(data, 3)["idea"] is None          # a forward: I have none to give
 
@@ -1744,8 +1745,123 @@ def test_trade_ideas_endpoint_claims_free_agents_and_honours_keep(fake_api, monk
     client = app.app.test_client()
     claim = idea_for(client.get("/api/team/100/trade-ideas?league=123").get_json(), 2)["claim"]
     assert claim["drop"] == 1 and claim["me"] >= app.WORTH_XI_GAIN
+    assert [o["drop"] for o in claim["options"]] == [1]          # my only MID, so no other drop
     kept = client.get("/api/team/100/trade-ideas?league=123&keep=1").get_json()
     assert idea_for(kept, 2)["claim"] is None          # his only possible drop is kept
+
+
+# ---------------------------------------------------------------- more than one option per player
+
+def option_league(star_score):
+    """
+    Everyone rates 60 except my midfielders (8-12): 30, 67, 68, 69 and 90. Player 109 (a free midfielder)
+    and player 108 (their midfielder) get `star_score`, so a bad player of mine going out lifts my best
+    eleven a lot, and a starter going out lifts it by very little.
+    """
+    players = club_league()
+    scores = {pid: 60 for pid in range(1, 16)} | {pid: 60 for pid in range(101, 116)}
+    scores |= {8: 30, 9: 67, 10: 68, 11: 69, 12: 90, 108: star_score, 109: star_score}
+    return with_scores(players, scores)
+
+
+def test_a_claim_lists_the_other_players_i_could_drop():
+    players = free_agents(option_league(70), {109})
+    claim = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS), 109)["claim"]
+    options = claim["options"]
+    assert [o["drop"] for o in options] == [8, 9, 10]            # weakest first, no more than DROP_OPTIONS
+    assert len(options) <= app.DROP_OPTIONS
+    assert claim["drop"] == options[0]["drop"] and claim["me"] == options[0]["me"]   # main claim = first
+    lifts = [o["me"] for o in options]
+    assert lifts == sorted(lifts, reverse=True)                   # biggest lift first
+    # a bench player going out lifts me a lot; a starter he barely beats only a little
+    assert [o["small"] for o in options] == [False, True, True]
+    before = app.squad_strength(players, 100)["strength"]
+    for o in options:
+        drop = next(p for p in players if p["id"] == o["drop"])
+        claimed = next(p for p in players if p["id"] == 109)
+        assert o["me"] == round(app.strength_after_swap(players, 100, drop, claimed) - before, 1)
+        assert o["drop_name"] == drop["name"] and o["drop_score"] == drop["score"]
+
+
+def test_claim_options_leave_out_kept_players_and_players_he_does_not_beat():
+    players = free_agents(option_league(68), {109})               # he rates 68
+    options = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS), 109)["claim"]["options"]
+    assert [o["drop"] for o in options] == [8, 9]                 # 10 (68) and above aren't worse than him
+    # a kept player is never an option (drop_options directly: the claim itself needs a real lift)
+    mine = sorted((p for p in players if p["owner"] == 100), key=lambda p: p["id"])
+    star = next(p for p in players if p["id"] == 109)
+    before = app.squad_strength(players, 100)["strength"]
+    assert [o["drop"] for o in app.drop_options(players, 100, star, mine, before, keep={8})] == [9]
+    assert app.drop_options(players, 100, star, mine, before, keep={8, 9}) == []
+    assert idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS, keep={8, 9}), 109)["claim"] is None
+
+
+def test_a_claim_that_is_only_small_is_still_no_claim():
+    players = free_agents(option_league(70), {109})
+    kept = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS, keep={8}), 109)["claim"]
+    assert kept is None   # without the bench player, the best drop lifts me by under WORTH_XI_GAIN
+
+
+def test_waiver_cards_list_other_drops_for_the_same_claim():
+    players = free_agents(option_league(70), {109})
+    card = next(t for t in app.waiver_targets(players, 100) if t["claim"] == 109)
+    assert card["drop"] == 8
+    alternatives = card["alternatives"]
+    assert [o["drop"] for o in alternatives] == [9, 10]           # the card's own drop is left out
+    claim = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS), 109)["claim"]
+    assert alternatives == claim["options"][1:]                   # same numbers as Players by club
+    card = next(t for t in app.waiver_targets(players, 100, keep={9}) if t["claim"] == 109)
+    assert [o["drop"] for o in card["alternatives"]] == [10, 11]  # a kept player is never suggested
+
+
+def test_trade_offers_list_other_players_i_could_give_best_first():
+    players = option_league(90)                                    # their star (108) is worth a lot to me
+    row = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS), 108)
+    offers = row["offers"]
+    assert len(offers) == app.TRADE_OPTIONS == 3
+    assert [o["give"] for o in offers] == [8, 9, 10]
+    assert row["idea"] == offers[0]                                # the best offer is the usual idea
+    assert [o["me"] for o in offers] == sorted((o["me"] for o in offers), reverse=True)
+    for o in offers:                                               # every number is the analyzer's
+        analyzer = app.evaluate_trade(players, 100, 200, give=[o["give"]], get=[108])
+        assert (o["me"], o["them"], o["verdict"]) == (analyzer["me"]["change"], analyzer["them"]["change"],
+                                                      analyzer["verdict"])
+        assert o["small"] is False
+
+
+def test_trade_offers_only_include_gives_that_help_and_mark_small_ones():
+    players = option_league(70)
+    offers = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS), 108)["offers"]
+    assert [o["give"] for o in offers] == [8, 9, 10]
+    assert [o["small"] for o in offers] == [False, True, True]
+    assert all(o["me"] > 0 for o in offers)                      # an offer that doesn't help is never listed
+    assert all(o["give"] != 12 for o in offers)                  # my 90-rated star would make me weaker
+
+
+def test_trade_offers_skip_kept_players_and_can_be_empty():
+    players = option_league(90)
+    offers = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS, keep={8}), 108)["offers"]
+    assert [o["give"] for o in offers] == [9, 10, 11]
+    everyone = {8, 9, 10, 11, 12}
+    row = idea_for(app.trade_ideas(players, 100, IDEA_MANAGERS, keep=everyone), 108)
+    assert row["offers"] == [] and row["idea"] is None
+    # the best offer has to be a real lift: only small ones left means nothing is suggested
+    row = idea_for(app.trade_ideas(option_league(70), 100, IDEA_MANAGERS, keep={8}), 108)
+    assert row["offers"] == [] and row["idea"] is None
+
+
+def test_my_players_and_free_agents_have_no_offers():
+    players = free_agents(option_league(90), {109})
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    assert idea_for(out, 8)["offers"] == [] and idea_for(out, 109)["offers"] == []
+
+
+def test_options_do_not_change_the_real_owners():
+    players = free_agents(option_league(70), {109})
+    before = [dict(p) for p in players]
+    app.trade_ideas(players, 100, IDEA_MANAGERS)
+    app.waiver_targets(players, 100)
+    assert players == before
 
 
 def test_trade_ideas_endpoint_explains_an_unknown_team(monkeypatch):
