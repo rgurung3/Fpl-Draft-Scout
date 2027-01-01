@@ -4263,6 +4263,275 @@ def load_moves(league_id):
             "moves": league_moves(trades, transactions, names, teams, deadlines, finished, points)}
 
 
+# ---------------------------------------------------------------- the halfway report
+
+HALFWAY_GW = LAST_GW // 2   # the halfway mark: the report is complete once this gameweek has finished
+HALFWAY_OPENS = 15          # the report opens once this many gameweeks have finished (before that: "so far")
+HALFWAY_FORM = 5            # the table shows each manager's last five results
+HALFWAY_SWING_MIN = 3       # a comeback or a fall of this many places (low or peak to now) earns a title
+
+# What the report says about each manager, by where they sit: {team}, {pts} (league points), {place}
+# ("4th") and {gap}, a phrase about the points between them and the next team (already worded, with the
+# other team marked). Three wordings each; banter_wording() picks one from the gameweek, like the banter.
+HALFWAY_VERDICTS = {
+    "leader": (
+        "{team} lead at the break on {pts} points, {gap}. Everyone else is looking up.",
+        "Top of the pile at the halfway mark: {team}, {pts} points, {gap}.",
+        "{team} are the team to catch: {pts} points and {gap}.",
+    ),
+    "top3": (
+        "{team} are {place} on {pts} points, {gap}. Right in the mix.",
+        "{team} sit {place} at the break with {pts} points, {gap}. The title is not out of reach.",
+        "{place} at the halfway mark for {team}: {pts} points, {gap}.",
+    ),
+    "middle": (
+        "{team} are {place} on {pts} points, {gap}. Plenty of football left.",
+        "Mid-table at the break: {team}, {place}, {pts} points, {gap}.",
+        "{team} are {place} with {pts} points, {gap}. Neither a worry nor a threat, yet.",
+    ),
+    "last": (
+        "{team} have the wooden spoon at the break on {pts} points, {gap}. The second half is a fresh start.",
+        "Bottom at the halfway mark: {team}, {pts} points, {gap}. Nowhere to go but up.",
+        "{team} are last on {pts} points, {gap}. Somebody has to be, and for now it's them.",
+    ),
+}
+
+
+def halfway_gap(rows, i):
+    """
+    A phrase for how far the table's i-th row (0 = top) is from a team it is compared with: the
+    leader against second, a top-three team against the one above, the rest against the top three, and
+    the bottom team against the one above. rows are {team, league_points} in table order.
+    """
+    me = rows[i]
+    if i == 0:
+        other, n = rows[1], me["league_points"] - rows[1]["league_points"]
+        return (f"{points_word(n)} clear of {mark(other['team'])}" if n
+                else f"level on points with {mark(other['team'])}, ahead on points scored")
+    if i <= 2 or i == len(rows) - 1:
+        other, n = rows[i - 1], rows[i - 1]["league_points"] - me["league_points"]
+        return (f"{points_word(n)} behind {mark(other['team'])}" if n
+                else f"level on points with {mark(other['team'])}, behind on points scored")
+    n = rows[2]["league_points"] - me["league_points"]
+    return f"{points_word(n)} off the top three" if n else "level on points with the top three"
+
+
+def league_halfway(details, moves=None, odds=None):
+    """
+    The halfway report for a head-to-head league, worked out from the league details (no extra requests),
+    plus the moves (see league_moves) and the odds (see season_odds) when those are known, both optional.
+    None until HALFWAY_OPENS gameweeks have finished, or if the league isn't head-to-head. Every number
+    and line is worked out here; the page only draws it. Gameweeks after HALFWAY_GW are left out, so once
+    the halfway mark has passed this stays the report on the first half (the moves, and the odds for the
+    second half, are as of now).
+
+    Returns {gameweek (the latest finished), half (HALFWAY_GW), season (LAST_GW), complete (the halfway
+    gameweek has finished), headline, table, awards, cards, outlook}:
+      table    every manager in table order, {entry_id, team, manager, place, played, won, drawn, lost,
+               league_points, scored, conceded, average (points scored a week), form (last HALFWAY_FORM
+               results, oldest first, "WWLDW")}
+      awards   {kind, title, entry_id, team, detail}: season_awards' titles (Points machine, Fortress,
+               Mr Consistent, Boom or Bust, Unluckiest) and the halfway ones: Luckiest, Best week, Worst week,
+               Longest winning run, Biggest win, Comeback kid and Fallen giant (places gained from the low
+               point, or lost from the peak, HALFWAY_SWING_MIN or more) and, with moves, Waiver wizard,
+               Always on the wire, Move of the half and Move to forget. Only what the numbers support.
+      cards    one for each manager in table order: the table row's fields plus best_week and worst_week
+               ({gw, points}), peak and low ({place, gw}, the best and worst table place after any
+               gameweek), luck (league points minus what their scores deserved, see expected_league_points),
+               net and moves (points their claims and trades have brought, None without moves), titles (the
+               award titles they hold) and line (the sentence about where they stand, names marked)
+      outlook  None without odds, else {lines (the odds' headline sentences), favourites (the three most
+               likely champions, {entry_id, team, win})}
+    Names inside sentences are marked for bold (see mark); the structured fields carry the plain name.
+    """
+    details = {**details, "matches": [m for m in details.get("matches", [])
+                                      if not m.get("event") or m["event"] <= HALFWAY_GW]}
+    history = league_history(details)
+    if history is None or len(history["gws"]) < HALFWAY_OPENS:
+        return None
+    latest, gws = history["gws"][-1], history["gws"]
+    entries = {e["entry_id"]: e for e in details.get("league_entries", []) if e.get("entry_id")}
+    entry_of = {e.get("id"): e["entry_id"] for e in entries.values()}
+
+    def name(entry):
+        return clean_name(entries[entry].get("entry_name")) or f"Team {entry}"
+
+    def manager(entry):
+        e = entries[entry]
+        return f'{e.get("player_first_name", "")} {e.get("player_last_name", "")}'.strip()
+
+    played = []   # the finished matches, as league_banter reads them
+    for m in details.get("matches", []):
+        a, b = entry_of.get(m.get("league_entry_1")), entry_of.get(m.get("league_entry_2"))
+        pa, pb = m.get("league_entry_1_points"), m.get("league_entry_2_points")
+        if m.get("finished") and m.get("event") and a in entries and b in entries \
+                and pa is not None and pb is not None:
+            played.append({"gw": m["event"], "a": a, "b": b, "pa": pa, "pb": pb})
+    conceded = {e: 0 for e in entries}
+    for m in played:
+        conceded[m["a"]] += m["pb"]
+        conceded[m["b"]] += m["pa"]
+
+    order = [m["entry_id"] for m in history["managers"]]
+    by_gw = [places_at(history, i) for i in range(len(gws))]   # the table's places after each gameweek
+    table = []
+    for place, m in enumerate(history["managers"], 1):
+        results = [r for r in m["results"] if r]
+        table.append({
+            "entry_id": m["entry_id"], "team": name(m["entry_id"]), "manager": manager(m["entry_id"]),
+            "place": place, "played": len(results), "won": results.count("W"), "drawn": results.count("D"),
+            "lost": results.count("L"), "league_points": m["league_points"][-1], "scored": m["scored"],
+            "conceded": conceded[m["entry_id"]],
+            "average": round(m["scored"] / len(results), 1) if results else 0,
+            "form": "".join(results[-HALFWAY_FORM:])})
+    row_of = {r["entry_id"]: r for r in table}
+
+    banter = league_banter(details) or {}
+    luck = {r["entry_id"]: r for r in banter.get("luck", [])}
+    awards = list(banter.get("awards", []))
+
+    def award(kind, title, entry, detail):
+        awards.append({"kind": kind, "title": title, "entry_id": entry, "team": name(entry),
+                       "detail": detail})
+
+    lucky = max(luck.values(), key=lambda r: r["luck"], default=None)
+    if lucky and lucky["luck"] >= LUCK_FACT_MIN:
+        award("lucky", "Luckiest", lucky["entry_id"],
+              f"{lucky['league_points']} league points, deserved {lucky['expected_points']:g}")
+
+    weeks = [(m["points"][i], gw, m["entry_id"]) for m in history["managers"] for i, gw in enumerate(gws)
+             if m["points"][i] is not None]
+    best_week = {e: max(((p, gw) for p, gw, who in weeks if who == e), default=None) for e in order}
+    worst_week = {e: min(((p, gw) for p, gw, who in weeks if who == e), default=None) for e in order}
+    if weeks:
+        pts, gw, who = max(weeks, key=lambda w: (w[0], -row_of[w[2]]["place"]))
+        award("best_week", "Best week", who, f"{pts} points in GW{gw}")
+        pts, gw, who = min(weeks, key=lambda w: (w[0], row_of[w[2]]["place"]))
+        award("worst_week", "Worst week", who, f"only {pts} points in GW{gw}")
+
+    runs = []   # (length, entry, first gameweek, last gameweek) of every winning run
+    for m in history["managers"]:
+        start, n = None, 0
+        for i, r in enumerate(m["results"] + [None]):
+            if r == "W":
+                start, n = (i if n == 0 else start), n + 1
+            else:
+                if n >= STREAK_MIN:
+                    runs.append((n, -row_of[m["entry_id"]]["place"], m["entry_id"], gws[start], gws[i - 1]))
+                n = 0
+    if runs:
+        n, _place, who, first, last = max(runs)
+        award("run", "Longest winning run", who, f"{n} wins in a row, GW{first} to GW{last}")
+
+    decided = [m for m in played if m["pa"] != m["pb"]]
+    if decided:
+        big = max(decided, key=lambda m: abs(m["pa"] - m["pb"]))
+        win, lose, top, bottom = ((big["a"], big["b"], big["pa"], big["pb"]) if big["pa"] > big["pb"]
+                                  else (big["b"], big["a"], big["pb"], big["pa"]))
+        award("thrashing", "Biggest win", win, f"{top}-{bottom} against {name(lose)} in GW{big['gw']}")
+
+    peak, low = {}, {}
+    for e in order:
+        seen = [(by_gw[i][e], gw) for i, gw in enumerate(gws)]
+        peak[e] = min(seen)                                    # the best place, the earliest time
+        low[e] = min(seen, key=lambda s: (-s[0], s[1]))        # the worst place, the earliest time
+    now = {e: row_of[e]["place"] for e in order}
+    climber = max(order, key=lambda e: (low[e][0] - now[e], -now[e]))
+    if low[climber][0] - now[climber] >= HALFWAY_SWING_MIN:
+        award("comeback", "Comeback kid", climber,
+              f"from {ordinal(low[climber][0])} in GW{low[climber][1]} to {ordinal(now[climber])}")
+    faller = max(order, key=lambda e: (now[e] - peak[e][0], now[e]))
+    if now[faller] - peak[faller][0] >= HALFWAY_SWING_MIN:
+        award("fallen", "Fallen giant", faller,
+              f"{ordinal(peak[faller][0])} in GW{peak[faller][1]}, now {ordinal(now[faller])}")
+
+    net = {}
+    if moves:
+        net = {m["entry_id"]: m for m in moves["managers"]}
+        active = [m for m in moves["managers"] if m["moves"]]
+        if active and active[0]["net"] > 0:
+            award("wizard", "Waiver wizard", active[0]["entry_id"],
+                  f"{points_text(active[0]['net'])} from {moves_word(active[0]['moves'])}")
+        busy = max(active, key=lambda m: (m["moves"], -m["net"]), default=None)
+        if busy and busy["moves"] >= MOVES_SHARP_MIN:
+            award("busy", "Always on the wire", busy["entry_id"],
+                  f"{moves_word(busy['moves'])}, {points_text(busy['net'])} net")
+        bests = [m for m in active if m["best"] and m["best"]["swing"] > 0]
+        if bests:
+            top = max(bests, key=lambda m: (m["best"]["swing"], -m["entry_id"]))
+            award("best_move", "Move of the half", top["entry_id"],
+                  f"{top['best']['text']}, {points_text(top['best']['swing'])} better")
+        worsts = [m for m in active if m["worst"] and m["worst"]["swing"] < 0]
+        if worsts:
+            bad = min(worsts, key=lambda m: (m["worst"]["swing"], m["entry_id"]))
+            award("worst_move", "Move to forget", bad["entry_id"],
+                  f"{bad['worst']['text']}, {points_text(-bad['worst']['swing'])} worse")
+
+    def verdict(i):
+        row = table[i]
+        kind = "leader" if i == 0 else "top3" if i <= 2 else "last" if i == len(table) - 1 else "middle"
+        return banter_wording(HALFWAY_VERDICTS[kind], kind, latest).format(
+            team=mark(row["team"]), pts=row["league_points"], place=ordinal(row["place"]),
+            gap=halfway_gap(table, i))
+
+    cards = []
+    for i, row in enumerate(table):
+        e = row["entry_id"]
+        cards.append({
+            **row,
+            "best_week": {"gw": best_week[e][1], "points": best_week[e][0]} if best_week[e] else None,
+            "worst_week": {"gw": worst_week[e][1], "points": worst_week[e][0]} if worst_week[e] else None,
+            "peak": {"place": peak[e][0], "gw": peak[e][1]}, "low": {"place": low[e][0], "gw": low[e][1]},
+            "luck": luck[e]["luck"] if e in luck else None,
+            "net": net[e]["net"] if e in net else None, "moves": net[e]["moves"] if e in net else None,
+            "titles": [a["title"] for a in awards if a["entry_id"] == e],
+            "line": verdict(i)})
+
+    leader, second, last = table[0], table[1], table[-1]
+    most = max(table, key=lambda r: (r["scored"], -r["place"]))
+    clear = leader["league_points"] - second["league_points"]
+    lead = (f"{mark(leader['team'])} lead the table by {points_word(clear)}" if clear
+            else f"{mark(leader['team'])} lead the table on points scored")
+    headline = (f"After {len(gws)} gameweeks, {lead}. "
+                + (f"They have also scored the most ({most['scored']} points). " if most is leader else
+                   f"{mark(most['team'])} have scored the most ({most['scored']} points) and sit "
+                   f"{ordinal(most['place'])}. ")
+                + f"{mark(last['team'])} are bottom.")
+    outlook = None
+    if odds and odds.get("managers"):
+        favourites = sorted(odds["managers"], key=lambda m: (-m["win"], m["place"]))[:3]
+        outlook = {"lines": odds.get("lines", []),
+                   "favourites": [{"entry_id": m["entry_id"], "team": m["team"], "win": m["win"]}
+                                  for m in favourites]}
+    return {"gameweek": latest, "half": HALFWAY_GW, "season": LAST_GW, "complete": latest >= HALFWAY_GW,
+            "headline": headline, "table": table, "awards": awards, "cards": cards, "outlook": outlook}
+
+
+def load_halfway(league_id):
+    """
+    The halfway report's data for a league: {"league_id", "league_name", "gameweeks" (finished so far),
+    "opens_at" (HALFWAY_OPENS), "halfway"} where halfway is league_halfway's result, or None before it opens.
+    The moves and the odds are optional extras: if either can't be loaded the report is drawn without it.
+    """
+    details = fetch(f"{DRAFT}/league/{league_id}/details", LEAGUE_NOT_FOUND)
+    name = details.get("league", {}).get("name", f"League {league_id}")
+    history = league_history(details)
+    done = len(history["gws"]) if history else 0
+    report = None
+    if history is not None and done >= HALFWAY_OPENS:
+        try:
+            moves = load_moves(league_id)["moves"]
+        except FplError:
+            moves = None
+        try:
+            odds = get_odds(league_id, details)
+        except FplError:
+            odds = None
+        report = league_halfway(details, moves, odds)
+    return {"league_id": league_id, "league_name": name, "gameweeks": done, "opens_at": HALFWAY_OPENS,
+            "halfway": report}
+
+
 # ---------------------------------------------------------------- who owns which club
 
 CLUB_ALL_IN_MIN = 4      # this many players from one club in a squad is "all in" (the banter says so)
@@ -4933,6 +5202,15 @@ def moves(league_id):
     """Is being active paying off? Claims and trades judged on the points they brought (see league_moves)."""
     try:
         return jsonify(load_moves(league_id))
+    except FplError as e:
+        return jsonify({"error": e.message}), e.status
+
+
+@app.route("/api/league/<int:league_id>/halfway")
+def halfway(league_id):
+    """The halfway report: the table, awards and a report card for each manager (see league_halfway)."""
+    try:
+        return jsonify(load_halfway(league_id))
     except FplError as e:
         return jsonify({"error": e.message}), e.status
 

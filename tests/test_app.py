@@ -5945,7 +5945,7 @@ def test_the_scatter_moved_to_banter_and_the_head_to_head_grid_to_rivalries():
 def test_the_hub_has_an_odds_choice_and_a_trades_and_moves_choice():
     page = hub_page()
     assert 'data-tab="odds"' in page and 'id="panel-odds"' in page and "function renderOdds" in page
-    assert '"deals", "odds", "charts"' in page and "odds: null" in page          # a tab like the others
+    assert '"deals", "odds", "halfway", "charts"' in page and "odds: null" in page  # a tab like the others
     assert "Trades and moves" in page and 'id="activitySection"' in page and "function fillActivity" in page
     assert page.index('id="activitySection"') < page.index('id="dealsBody"')       # above the trade tracker
     assert "/moves`" in page and "/odds" not in page.split("function renderOdds")[0].split("<script>")[0]
@@ -6600,3 +6600,273 @@ def test_squads_with_the_same_biggest_stack_go_by_fewest_clubs_then_name():
     twin = [club_player(n, c, 102) for n, c in enumerate(("DDD", "DDD", "EEE"), 20)]           # 2 clubs
     shown = app.club_exposure(wide + narrow + twin, CLUB_MANAGERS, 11)
     assert [m["team"] for m in shown["managers"]] == ["Team B", "Team C", "Team A"]    # all have a stack of 2
+
+
+# ---------------------------------------------------------------- the halfway report
+
+# Five gameweeks in a 4-team league. Team 0 wins every match, Team 3 loses every one:
+#   GW1 0 v 1, 2 v 3   GW2 0 v 2, 1 v 3   GW3 0 v 3, 1 v 2   GW4 0 v 1, 2 v 3   GW5 0 v 2, 1 v 3
+# The table is Team 0 (15 league points), Team 2 (9), Team 1 (6), Team 3 (0).
+HALF_SCORES = {100: (70, 72, 68, 75, 71), 101: (50, 55, 48, 52, 60),
+               102: (55, 45, 58, 40, 62), 103: (30, 35, 25, 33, 28)}
+HALF_PAIRS = (((100, 101), (102, 103)), ((100, 102), (101, 103)), ((100, 103), (101, 102)),
+              ((100, 101), (102, 103)), ((100, 102), (101, 103)))
+HALF_WEEKS = [match(gw, a - 90, HALF_SCORES[a][gw - 1], b - 90, HALF_SCORES[b][gw - 1])
+              for gw, pairs in enumerate(HALF_PAIRS, 1) for a, b in pairs]
+
+
+@pytest.fixture
+def half(monkeypatch):
+    """The report opens after 3 gameweeks here (not 15) and the halfway mark is GW5 (not 19)."""
+    monkeypatch.setattr(app, "HALFWAY_OPENS", 3)
+    monkeypatch.setattr(app, "HALFWAY_GW", 5)
+
+
+def halfway_report(matches=HALF_WEEKS, **extras):
+    return app.league_halfway(recap_league(matches), **extras)
+
+
+def test_the_halfway_report_waits_until_enough_gameweeks_have_finished():
+    assert halfway_report() is None                                        # 5 of the usual 15
+    assert app.league_halfway({"league_entries": [{"id": 10, "entry_id": 100}]}) is None   # not head-to-head
+
+
+def test_the_halfway_report_says_whether_the_halfway_mark_has_been_reached(half, monkeypatch):
+    done = halfway_report()
+    assert (done["gameweek"], done["half"], done["season"], done["complete"]) == (5, 5, 38, True)
+    monkeypatch.setattr(app, "HALFWAY_GW", 6)
+    assert halfway_report()["complete"] is False
+
+
+def test_the_halfway_table_has_everyones_record_scoring_and_form(half):
+    rows = {r["entry_id"]: r for r in halfway_report()["table"]}
+    assert [r["entry_id"] for r in halfway_report()["table"]] == [100, 102, 101, 103]
+    top, bottom = rows[100], rows[103]
+    assert (top["place"], top["won"], top["drawn"], top["lost"], top["league_points"]) == (1, 5, 0, 0, 15)
+    assert (top["scored"], top["conceded"], top["average"], top["form"]) == (356, 234, 71.2, "WWWWW")
+    assert (bottom["place"], bottom["lost"], bottom["league_points"], bottom["form"]) == (4, 5, 0, "LLLLL")
+    assert rows[101]["form"] == "LWLLW" and rows[102]["form"] == "WLWWL"
+    assert top["team"] == "Team 0" and top["manager"] == "M 0"
+
+
+def test_gameweeks_after_the_halfway_mark_are_left_out(half, monkeypatch):
+    monkeypatch.setattr(app, "HALFWAY_GW", 3)
+    report = halfway_report()                      # five gameweeks are finished
+    assert report["gameweek"] == 3 and report["complete"] is True
+    assert report["headline"].startswith("After 3 gameweeks, **Team 0** lead the table by 3 points.")
+    assert {r["entry_id"]: r["league_points"] for r in report["table"]}[100] == 9
+    assert all(len(r["form"]) == 3 for r in report["table"])
+
+
+def test_the_form_is_only_the_last_few_results(half, monkeypatch):
+    monkeypatch.setattr(app, "HALFWAY_FORM", 2)
+    assert {r["entry_id"]: r["form"] for r in halfway_report()["table"]}[101] == "LW"
+
+
+def test_the_headline_names_the_leader_the_top_scorer_and_the_bottom_team(half):
+    assert halfway_report()["headline"] == (
+        "After 5 gameweeks, **Team 0** lead the table by 6 points. They have also scored the most "
+        "(356 points). **Team 3** are bottom.")
+
+
+def test_the_headline_names_a_top_scorer_who_is_not_the_leader(half):
+    # Team 0 wins every match (narrowly) and leads; Team 2 scores the most but wins only once: 3rd
+    weeks = ([match(gw, 10, 40, 11, 39) for gw in (1, 2, 3)]
+             + [match(1, 12, 90, 13, 10), match(2, 12, 80, 13, 81), match(3, 12, 80, 13, 81)])
+    text = halfway_report(weeks)["headline"]
+    assert text == ("After 3 gameweeks, **Team 0** lead the table by 3 points. **Team 2** have scored the "
+                    "most (250 points) and sit 3rd. **Team 1** are bottom.")
+
+
+def test_the_halfway_awards_name_the_best_and_worst_weeks_the_run_and_the_biggest_win(half):
+    awards = {a["kind"]: a for a in halfway_report()["awards"]}
+    assert (awards["best_week"]["team"], awards["best_week"]["detail"]) == ("Team 0", "75 points in GW4")
+    assert (awards["worst_week"]["team"], awards["worst_week"]["detail"]) == (
+        "Team 3", "only 25 points in GW3")
+    assert (awards["run"]["team"], awards["run"]["detail"]) == ("Team 0", "5 wins in a row, GW1 to GW5")
+    assert (awards["thrashing"]["team"], awards["thrashing"]["detail"]) == (
+        "Team 0", "68-25 against Team 3 in GW3")
+    assert awards["machine"]["team"] == "Team 0"                       # the banter's season awards come too
+
+
+def test_a_winning_run_needs_three_wins(half):
+    weeks = [match(1, 10, 60, 11, 50), match(2, 10, 40, 11, 50), match(3, 10, 60, 11, 50)]
+    assert "run" not in {a["kind"] for a in halfway_report(weeks)["awards"]}
+
+
+def test_the_luckiest_manager_is_named_when_the_luck_is_real(half):
+    awards = {a["kind"]: a for a in halfway_report()["awards"]}
+    assert "lucky" not in awards                      # Team 0 deserves every point it got
+    weeks = [match(1, 10, 60, 11, 65), match(1, 12, 10, 13, 20), match(2, 10, 58, 11, 70),
+             match(2, 12, 10, 13, 15), match(3, 10, 59, 11, 72), match(3, 12, 11, 13, 16)]
+    lucky = {a["kind"]: a for a in halfway_report(weeks)["awards"]}["lucky"]
+    assert lucky["team"] == "Team 3" and lucky["detail"] == "9 league points, deserved 3"
+
+
+def test_comebacks_and_falls_are_measured_from_the_low_and_the_peak(half, monkeypatch):
+    monkeypatch.setattr(app, "HALFWAY_SWING_MIN", 1)
+    report = halfway_report()
+    awards = {a["kind"]: a for a in report["awards"]}
+    cards = {c["entry_id"]: c for c in report["cards"]}
+    assert cards[102]["peak"] == {"place": 2, "gw": 1} and cards[102]["low"] == {"place": 3, "gw": 2}
+    assert awards["comeback"]["team"] == "Team 2" and awards["comeback"]["detail"] == "from 3rd in GW2 to 2nd"
+    assert awards["fallen"]["team"] == "Team 1" and awards["fallen"]["detail"] == "2nd in GW2, now 3rd"
+    monkeypatch.setattr(app, "HALFWAY_SWING_MIN", 3)
+    assert {"comeback", "fallen"}.isdisjoint(a["kind"] for a in halfway_report()["awards"])
+
+
+MOVES = {"managers": [
+    {"entry_id": 100, "team": "Team 0", "moves": 4, "net": 30, "best": {"swing": 25, "text": "Kane for Isak"},
+     "worst": {"swing": 3, "text": "Roy for Lee"}},
+    {"entry_id": 101, "team": "Team 1", "moves": 3, "net": -12, "best": {"swing": 2, "text": "Moh for Son"},
+     "worst": {"swing": -15, "text": "trade with Team 0"}},
+    {"entry_id": 102, "team": "Team 2", "moves": 0, "net": 0, "best": None, "worst": None},
+    {"entry_id": 103, "team": "Team 3", "moves": 1, "net": 4, "best": {"swing": 4, "text": "Bo for Al"},
+     "worst": {"swing": 4, "text": "Bo for Al"}}]}
+
+
+def test_the_moves_add_four_awards_and_each_cards_net_points(half):
+    report = halfway_report(moves=MOVES)
+    awards = {a["kind"]: a for a in report["awards"]}
+    assert (awards["wizard"]["team"], awards["wizard"]["detail"]) == ("Team 0", "30 points from 4 moves")
+    assert (awards["busy"]["team"], awards["busy"]["detail"]) == ("Team 0", "4 moves, 30 points net")
+    assert (awards["best_move"]["team"], awards["best_move"]["detail"]) == (
+        "Team 0", "Kane for Isak, 25 points better")
+    assert (awards["worst_move"]["team"], awards["worst_move"]["detail"]) == (
+        "Team 1", "trade with Team 0, 15 points worse")
+    cards = {c["entry_id"]: c for c in report["cards"]}
+    assert (cards[101]["net"], cards[101]["moves"]) == (-12, 3) and cards[102]["moves"] == 0
+
+
+def test_without_the_moves_there_are_no_move_awards_and_no_net_points(half):
+    report = halfway_report()
+    assert {"wizard", "busy", "best_move", "worst_move"}.isdisjoint(a["kind"] for a in report["awards"])
+    assert all(c["net"] is None and c["moves"] is None for c in report["cards"])
+
+
+def test_nobody_is_called_a_wizard_or_a_bad_mover_on_no_evidence(half):
+    idle = {"managers": [{"entry_id": 100, "team": "Team 0", "moves": 1, "net": -3,
+                          "best": {"swing": -3, "text": "A for B"},
+                          "worst": {"swing": -3, "text": "A for B"}}]}
+    kinds = {a["kind"] for a in halfway_report(moves=idle)["awards"]}
+    assert "wizard" not in kinds and "busy" not in kinds and "best_move" not in kinds
+    assert "worst_move" in kinds
+
+
+def test_each_card_has_the_weeks_the_luck_the_titles_and_a_line_about_where_they_stand(half):
+    cards = {c["entry_id"]: c for c in halfway_report()["cards"]}
+    first = cards[100]
+    assert first["best_week"] == {"gw": 4, "points": 75} and first["worst_week"] == {"gw": 3, "points": 68}
+    assert first["peak"] == {"place": 1, "gw": 1} and first["luck"] == 0
+    assert {"Best week", "Longest winning run", "Biggest win", "Points machine"} <= set(first["titles"])
+    assert "**Team 0**" in first["line"] and "15 points" in first["line"]
+    assert "6 points clear of **Team 2**" in first["line"]
+    last = cards[103]
+    assert "**Team 3**" in last["line"] and "6 points behind **Team 1**" in last["line"]
+    assert "Worst week" in last["titles"]
+
+
+def test_the_wording_of_a_line_is_the_same_all_week_and_changes_with_the_gameweek(half):
+    lines = {halfway_report(HALF_WEEKS[:n])["cards"][0]["line"] for n in (6, 8, 10)}   # GW3, 4 and 5
+    assert len(lines) == 3 and all("**Team 0**" in line for line in lines)
+    assert halfway_report()["cards"][0]["line"] == halfway_report()["cards"][0]["line"]
+
+
+def rows_for(points):
+    return [{"team": f"T{i}", "league_points": p} for i, p in enumerate(points, 1)]
+
+
+def test_the_gap_phrase_compares_each_place_with_the_team_that_matters_to_it():
+    rows = rows_for([30, 24, 20, 17, 12, 5])
+    assert app.halfway_gap(rows, 0) == "6 points clear of **T2**"              # the leader against second
+    assert app.halfway_gap(rows, 1) == "6 points behind **T1**"                # top three: the team above
+    assert app.halfway_gap(rows, 3) == "3 points off the top three"            # the rest against third
+    assert app.halfway_gap(rows, 5) == "7 points behind **T5**"                # the bottom: the one above
+    level = rows_for([30, 30, 20, 20, 20, 5])
+    assert app.halfway_gap(level, 0) == "level on points with **T2**, ahead on points scored"
+    assert app.halfway_gap(level, 1) == "level on points with **T1**, behind on points scored"
+    assert app.halfway_gap(level, 3) == "level on points with the top three"
+    assert app.halfway_gap(rows_for([10, 9, 8, 7, 6, 1]), 3) == "1 point off the top three"
+
+
+def test_the_outlook_is_the_odds_lines_and_the_three_most_likely_champions(half):
+    odds = {"lines": ["Title favourite: **Team 0**, 50%."],
+            "managers": [{"entry_id": 101, "team": "Team 1", "win": 0.2, "place": 3},
+                         {"entry_id": 100, "team": "Team 0", "win": 0.5, "place": 1},
+                         {"entry_id": 102, "team": "Team 2", "win": 0.3, "place": 2},
+                         {"entry_id": 103, "team": "Team 3", "win": 0.0, "place": 4}]}
+    outlook = halfway_report(odds=odds)["outlook"]
+    assert outlook["lines"] == ["Title favourite: **Team 0**, 50%."]
+    assert [f["team"] for f in outlook["favourites"]] == ["Team 0", "Team 2", "Team 1"]
+    assert halfway_report()["outlook"] is None and halfway_report(odds={"managers": []})["outlook"] is None
+
+
+def test_a_team_name_with_asterisks_cannot_break_the_bold_marking(half):
+    details = recap_league(HALF_WEEKS)
+    details["league_entries"][0]["entry_name"] = "Star **Boys**"
+    report = app.league_halfway(details)
+    assert "**Star Boys**" in report["headline"]
+    assert "Star Boys" in {r["team"].replace("*", "") for r in report["table"]}
+
+
+def halfway_world(monkeypatch, matches=HALF_WEEKS, moves=MOVES, odds=None):
+    """The halfway route over the HALF_WEEKS league, with the moves and odds replaced (None: can't load)."""
+    monkeypatch.setattr(app, "HALFWAY_OPENS", 3)
+    monkeypatch.setattr(app, "HALFWAY_GW", 5)
+    fake = app.get_json
+    monkeypatch.setattr(app, "get_json", lambda url: recap_league(matches)
+                        if url.endswith("/league/123/details") else fake(url))
+
+    def moves_feed(league_id):
+        if moves is None:
+            raise app.FplError("The moves feed is down.", 502)
+        return {"moves": moves}
+
+    def odds_feed(league_id, details):
+        if odds is None:
+            raise app.FplError("The odds are down.", 502)
+        return odds
+
+    monkeypatch.setattr(app, "load_moves", moves_feed)
+    monkeypatch.setattr(app, "get_odds", odds_feed)
+
+
+def test_the_halfway_route_returns_the_report(fake_api, monkeypatch):
+    odds = {"lines": ["Title favourite: **Team 0**, 50%."],
+            "managers": [{"entry_id": 100, "team": "Team 0", "win": 0.5, "place": 1}]}
+    halfway_world(monkeypatch, odds=odds)
+    data = app.app.test_client().get("/api/league/123/halfway").get_json()
+    assert (data["league_name"], data["gameweeks"], data["opens_at"]) == ("Recap League", 5, 3)
+    report = data["halfway"]
+    assert report["table"][0]["team"] == "Team 0" and report["outlook"]["favourites"][0]["team"] == "Team 0"
+    assert {"wizard", "best_move"} <= {a["kind"] for a in report["awards"]}
+
+
+def test_the_halfway_route_still_works_without_the_moves_or_the_odds(fake_api, monkeypatch):
+    halfway_world(monkeypatch, moves=None, odds=None)
+    report = app.app.test_client().get("/api/league/123/halfway").get_json()["halfway"]
+    assert report["outlook"] is None and report["cards"][0]["net"] is None
+    assert report["table"][0]["league_points"] == 15
+
+
+def test_the_halfway_route_is_empty_before_it_opens(fake_api, monkeypatch):
+    halfway_world(monkeypatch, matches=HALF_WEEKS[:4])                      # two gameweeks
+    data = app.app.test_client().get("/api/league/123/halfway").get_json()
+    assert data["halfway"] is None and data["gameweeks"] == 2 and data["opens_at"] == 3
+
+
+def test_the_halfway_route_gives_a_friendly_error(monkeypatch):
+    def not_found(url):
+        raise requests.HTTPError(response=type("R", (), {"status_code": 404})())
+
+    monkeypatch.setattr(app, "get_json", not_found)
+    res = app.app.test_client().get("/api/league/999/halfway")
+    assert res.status_code == 400 and "No Draft league found" in res.get_json()["error"]
+
+
+def test_the_hub_has_a_halfway_report_choice_that_asks_for_the_route():
+    res = app.app.test_client().get("/league?league=123")
+    page = res.data.decode()
+    res.close()
+    assert 'data-tab="halfway"' in page and 'id="panel-halfway"' in page and "function renderHalfway" in page
+    assert page.count('"halfway"') >= 2                    # in the list of choices, view-only link included

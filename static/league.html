@@ -63,6 +63,29 @@
   table.odds td.big { font-weight: 600; min-width: 3.8em; }
   table.odds td.wk { min-width: 2.7em; padding: 5px 3px; }
   #gridSection { margin-bottom: 32px; }
+  /* halfway report: the headline, the table with each manager's form, and a report card for each manager */
+  .halfhead { font-size: 1.05rem; margin: 0 0 24px; }
+  #halfBody section { margin-bottom: 36px; }
+  table.half th.num, table.half td.num { text-align: right; }
+  table.half td.tp { color: var(--muted); text-align: right; }
+  @media (max-width: 600px) { table.half .opt { display: none; } }   /* a phone keeps the columns that fit */
+  .form { letter-spacing: .12em; font-weight: 600; }
+  .form .W { color: var(--pitch); }
+  .form .L { color: var(--rival); }
+  .form .D { color: var(--muted); }
+  .hcard { background: var(--surface); border: 1px solid var(--line); border-left: 5px solid var(--line);
+    border-radius: 4px; margin: 0 0 8px; }
+  .hcard.me { border-left-color: var(--amber); background: var(--amber-soft); }
+  .hcard summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 10px 14px; cursor: pointer; }
+  .hcard summary .pl { font-family: var(--display); font-weight: 700; font-size: 1.3rem; min-width: 2.2ch; }
+  .hcard summary .tn { font-weight: 600; overflow-wrap: anywhere; }
+  .hcard summary .rec { color: var(--muted); font-size: .92rem; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .hcard .body { padding: 0 14px 12px; }
+  .hcard .body p { margin: 0 0 8px; }
+  .hcard dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; margin: 0 0 8px; }
+  .hcard dt { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .05em; }
+  .hcard dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .hcard .titles .chip { margin: 0 6px 4px 0; border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
   #oddsMoved { margin-top: 36px; }
   /* who owns which club: the same grid as the head to head, with narrower cells and flagged club headers */
   table.clubs td.wk { min-width: 2.4em; padding: 5px 3px; }
@@ -363,6 +386,8 @@
         <span class="t">Trades and moves</span><span class="d">Every trade, and whether being active on the waiver wire pays off</span></button>
       <button class="choice" type="button" data-tab="odds" aria-pressed="false">
         <span class="t">Odds</span><span class="d">Who's winning the league and who's heading for the wooden spoon</span></button>
+      <button class="choice" type="button" data-tab="halfway" aria-pressed="false">
+        <span class="t">Halfway report</span><span class="d">The season at the break: the table, awards and a report card for everyone</span></button>
       <button class="choice" type="button" data-tab="charts" aria-pressed="false">
         <span class="t">Charts</span><span class="d">The league race, places over time, weekly scores and squad strength</span></button>
       <button class="choice" type="button" data-tab="rivalries" aria-pressed="false">
@@ -477,6 +502,34 @@
         <p class="racecap" id="movedCaption" aria-live="polite"></p>
         <div class="chartwrap scrollx"><svg class="race" id="movedChart" role="img"></svg></div>
       </section>
+    </div>
+
+    <div id="panel-halfway" class="hidden">
+      <div id="halfEmpty" class="empty hidden"></div>
+      <div id="halfBody" class="hidden">
+        <h2 id="halfTitle"></h2>
+        <p class="sub" id="halfSub"></p>
+        <p class="halfhead" id="halfHead"></p>
+        <section id="halfAwardsSection">
+          <h2>Awards at the break</h2>
+          <div class="awards" id="halfAwards"></div>
+        </section>
+        <section>
+          <h2>The table at the break</h2>
+          <div class="tablewrap"><table class="weeks half" id="halfTable"></table></div>
+          <p class="sub" style="margin-top:8px">Form is the last five results, oldest first.</p>
+        </section>
+        <section>
+          <h2>Report cards</h2>
+          <p class="sub">Tap a manager to open their card. Yours starts open.</p>
+          <div id="halfCards"></div>
+        </section>
+        <section id="halfOutlook" class="hidden">
+          <h2>The second half</h2>
+          <ul class="facts" id="halfOutlookLines"></ul>
+          <p class="sub" id="halfOutlookSub"></p>
+        </section>
+      </div>
     </div>
 
     <div id="panel-charts" class="hidden">
@@ -616,11 +669,11 @@
 const $ = id => document.getElementById(id);
 const FACTS_SHOWN = 2;   // facts shown at first; "Show more" reveals the rest
 const FULL = new URLSearchParams(location.search).get("full") === "1";   // the full version: My team and the way back
-const TABS = FULL ? ["upcoming", "banter", "recap", "deals", "odds", "charts", "rivalries", "team"]
-                  : ["upcoming", "banter", "recap", "deals", "odds", "charts", "rivalries"];
+const TABS = FULL ? ["upcoming", "banter", "recap", "deals", "odds", "halfway", "charts", "rivalries", "team"]
+                  : ["upcoming", "banter", "recap", "deals", "odds", "halfway", "charts", "rivalries"];
 let leagueId = null;     // the league this page is open on
 let tab = null;          // the choice currently open (none until a friend picks one)
-const loaded = { upcoming: null, recap: null, deals: null, odds: null, charts: null, rivalries: null };   // which league each choice's data is for, so each loads only once (Banter is asked for every time, see refreshBanter)
+const loaded = { upcoming: null, recap: null, deals: null, odds: null, halfway: null, charts: null, rivalries: null };   // which league each choice's data is for, so each loads only once (Banter is asked for every time, see refreshBanter)
 let BANTER = null, showAll = false;
 let LIVE = null;         // live scores for the match-up cards, {gw, scores: {team ID: {points, left, playing}}}, or null (see load_matchups_live in app.py)
 let banterPending = null, banterAt = 0;   // a Banter request in flight, and when the last one was made
@@ -633,6 +686,7 @@ let me = null;           // myId, if that team is in this league
 let picked = null;       // the manager whose head-to-head record is open
 let GRID = null;         // the head-to-head grid the server sent with the Rivalries data (see the rivalries route in app.py)
 let ODDS = null;         // the season odds the server sent (see season_odds in app.py); this page only draws them
+let HALF = null;         // the halfway report the server sent (see league_halfway in app.py); this page only draws it
 let ACT = null;          // the moves the server sent (see league_moves in app.py)
 let OH = null, ohFor = null;   // how the odds moved (see odds_history in app.py), and the league it was asked for
 let movedMetric = "win";       // which chance that chart draws: win (title), top3 or last (wooden spoon)
@@ -697,6 +751,7 @@ async function openTab(name) {
     if (name === "recap") renderRecap(data);
     else if (name === "deals") renderDeals(data);
     else if (name === "odds") renderOdds(data);
+    else if (name === "halfway") renderHalfway(data);
     else if (name === "charts") renderCharts(data);
     else if (name === "upcoming") renderUpcoming(data);
     else renderRivalries(data);
@@ -710,7 +765,8 @@ async function openTab(name) {
 
 function openLeague(id, firstTab) {
   leagueId = id;
-  loaded.upcoming = loaded.recap = loaded.deals = loaded.odds = loaded.charts = loaded.rivalries = null;
+  loaded.upcoming = loaded.recap = loaded.deals = loaded.odds = loaded.halfway = loaded.charts = loaded.rivalries = null;
+  HALF = null;
   BANTER = null; LIVE = null; banterPending = null; banterAt = 0; BATTLES = null;
   $("battlesSection").classList.add("hidden");
   renderMatchups();   // hides the match-ups until this league's arrive
@@ -1010,6 +1066,7 @@ function youChanged() {
   if (BANTER?.banter) { renderAwards(BANTER.banter.awards || []); renderLuck(BANTER.banter.luck); renderScatter(BANTER.banter.scoring); }
   if (CH) { renderRace(); renderPlaces(); renderGrid(); renderSpread(); }
   if (GRID) { picked = null; renderHeadToHead(); }
+  if (HALF) renderHalfway(HALF);
   if (ODDS) renderOdds(ODDS);
   if (OH) renderMoved();
   if (CLUBS) renderClubs();
@@ -1638,6 +1695,62 @@ function renderClubsPicked() {
   document.querySelector(`#clubsDna .seg[data-id="${m.entry_id}"][data-club="${clubsPick.club}"]`)?.classList.add("pick");
   $("clubsPicked").innerHTML = `<strong>${esc(m.team)}</strong> own ${m.counts[clubsPick.club]} from ${esc(clubsPick.club)}: `
     + esc(m.players[clubsPick.club].join(", ")) + ".";
+}
+
+// ---------------------------------------------------------------- halfway report
+
+function halfCard(c, open) {
+  const mine = c.entry_id === myId;
+  const week = w => w ? `${w.points} (GW${w.gw})` : "–";
+  const sign = n => (n > 0 ? "+" : "") + n;
+  const stats = [
+    ["Points a week", c.average], ["Best week", week(c.best_week)], ["Worst week", week(c.worst_week)],
+    ["Highest place", `${place(c.peak.place)} (GW${c.peak.gw})`], ["Lowest place", `${place(c.low.place)} (GW${c.low.gw})`],
+    ["Luck", c.luck == null ? "–" : `${sign(c.luck)} league points`],
+    ["Waiver and trade moves", c.moves == null ? "–" : `${c.moves}, ${sign(c.net)} points`],
+  ].map(([t, v]) => `<div><dt>${t}</dt><dd>${esc(v)}</dd></div>`).join("");
+  const titles = c.titles.length ? `<p class="titles">${c.titles.map(t => `<span class="chip">${esc(t)}</span>`).join("")}</p>` : "";
+  return `<details class="hcard ${mine ? "me" : ""}" ${open || mine ? "open" : ""}>
+    <summary><span class="pl">${place(c.place)}</span><span class="tn">${esc(c.team)}${mine ? " (you)" : ""}</span>
+      <span class="rec">${c.won}-${c.drawn}-${c.lost} · ${c.league_points} pts</span></summary>
+    <div class="body"><p>${rich(c.line)}</p>${titles}<dl>${stats}</dl></div></details>`;
+}
+
+function renderHalfway(data) {
+  HALF = data;
+  const h = data.halfway;
+  $("halfEmpty").classList.toggle("hidden", !!h);
+  $("halfBody").classList.toggle("hidden", !h);
+  if (!h) {
+    $("halfEmpty").textContent = data.gameweeks
+      ? `The halfway report opens once ${data.opens_at} gameweeks have finished. ${data.gameweeks} so far.`
+      : "The halfway report needs a head-to-head league with some finished gameweeks, because it's built from the match results.";
+    return;
+  }
+  // the server works out every number and line (see league_halfway in app.py); this just draws them
+  $("halfTitle").textContent = h.complete ? `Halfway report: the first ${h.half} gameweeks` : `Halfway report: after GW${h.gameweek}`;
+  $("halfSub").textContent = h.complete
+    ? `The season is ${h.season} gameweeks long, so this is how the first half went.`
+    : `The season is ${h.season} gameweeks long and the halfway mark is GW${h.half}, so this is the report so far. It's complete once GW${h.half} has finished.`;
+  $("halfHead").innerHTML = rich(h.headline);
+  $("halfAwardsSection").classList.toggle("hidden", !h.awards.length);
+  $("halfAwards").innerHTML = h.awards.map(a => `<div class="award ${a.entry_id === myId ? "me" : ""}">
+      <div class="t">${esc(a.title)}</div><div class="n">${esc(a.team)}</div><div class="d">${esc(a.detail)}</div></div>`).join("");
+  const head = `<tr><th></th><th></th><th>W-D-L</th><th class="num">Pts</th><th class="num opt">For</th><th class="num opt">Against</th><th class="num opt">Avg</th><th>Form</th></tr>`;
+  $("halfTable").innerHTML = head + h.table.map(r => {
+    const form = [...r.form].map(x => `<span class="${x}">${x}</span>`).join("");
+    return `<tr class="${r.entry_id === myId ? "me" : ""}"><td class="tp">${r.place}</td>`
+      + `<td class="team">${esc(r.team)}${r.entry_id === myId ? " (you)" : ""}</td>`
+      + `<td>${r.won}-${r.drawn}-${r.lost}</td><td class="num">${r.league_points}</td><td class="num opt">${r.scored}</td>`
+      + `<td class="num opt">${r.conceded}</td><td class="num opt">${r.average}</td><td class="form">${form}</td></tr>`;
+  }).join("");
+  $("halfCards").innerHTML = h.cards.map(c => halfCard(c, false)).join("");
+  $("halfOutlook").classList.toggle("hidden", !h.outlook);
+  if (h.outlook) {
+    $("halfOutlookLines").innerHTML = h.outlook.lines.map(t => `<li>${rich(t)}</li>`).join("");
+    $("halfOutlookSub").innerHTML = "Most likely champions: " + h.outlook.favourites.map(f =>
+      `${mgr(f.team)} ${Math.round(f.win * 100)}%`).join(", ") + ". The full grid is on the Odds page.";
+  }
 }
 
 // ---------------------------------------------------------------- charts
