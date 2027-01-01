@@ -68,6 +68,12 @@
   .tag.small { color: var(--muted); }
   .tag.fair { border-color: var(--pitch); color: var(--pitch); }
   .tag.unfair { border-color: var(--amber); background: var(--amber-soft); color: var(--ink); }
+  /* trade targets by position */
+  #targets { margin-bottom: 32px; }
+  .tlist { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0 14px; }
+  .tlist .cplayer:first-child { border-top: 0; }
+  .tlist .cplayer .rank { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; margin-right: 6px; }
+  #targetsMore { margin-top: 10px; }
   @media (max-width: 640px) { .tradecols, .tsides { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -90,6 +96,20 @@
         <button type="button" data-view="season" aria-pressed="false">Until the break</button>
       </div>
     </div>
+    <section id="targets" class="hidden">
+      <h2>Trade targets by position</h2>
+      <p class="sub">Every player another manager owns who would lift your best eleven, for one position at a time, the biggest lift first. Under each one is who you'd give, what it does to your best eleven and theirs, and whether it's fair; if you'd rather give someone else, the other options are listed under it. Players you've pressed Keep on (main page) are never offered. Free agents are for waivers, not trades, and goalkeepers aren't listed (you only play one).</p>
+      <div class="controls">
+        <div class="tabs" id="posTabs" role="group" aria-label="Position">
+          <button type="button" data-pos="DEF" aria-pressed="true">Defenders</button>
+          <button type="button" data-pos="MID" aria-pressed="false">Midfielders</button>
+          <button type="button" data-pos="FWD" aria-pressed="false">Forwards</button>
+        </div>
+      </div>
+      <div id="targetsBody" aria-live="polite"></div>
+      <button class="btn ghost hidden" id="targetsMore" type="button">Show more</button>
+    </section>
+
     <section id="ideas" class="hidden">
       <h2>Trade ideas by club</h2>
       <p class="sub">Open a club to see its whole squad and who owns each player. For a player another manager owns you'll see the one-for-one offer that lifts your best eleven most, and what it does to theirs; if you'd rather give someone else, the other options are listed under it. A player you've pressed Keep on (main page) is never offered. Free agents are for waivers, not trades (the main page's Players by club shows the claim for each). For anything bigger, build the trade below.</p>
@@ -122,7 +142,9 @@
 <script>
 const $ = id => document.getElementById(id);
 let DATA = null;
-let state = { me: null, view: "week", tradeWith: null, give: new Set(), get: new Set(), ideasSort: "az" };
+let state = { me: null, view: "week", tradeWith: null, give: new Set(), get: new Set(), ideasSort: "az",
+  targetPos: "DEF", targetsShown: 10 };
+const TARGETS_PAGE = 10;       // how many trade targets show at first, and how many more each "Show more" adds
 const POS_ORDER = { GKP: 0, DEF: 1, MID: 2, FWD: 3 };
 let IDEAS = null;              // /trade-ideas: every club's squad with my best trade for each player
 const openClubs = new Set();   // clubs the visitor has opened, kept across re-draws and view changes
@@ -185,6 +207,7 @@ function render() {
   const ready = DATA.managers.some(m => m.entry_id === state.me) && DATA.players.some(p => p.owner === state.me)
     && DATA.managers.some(m => m.entry_id !== state.me);
   $("ideas").classList.toggle("hidden", !ready);
+  $("targets").classList.toggle("hidden", !ready);
   if (ready) loadIdeas();
 }
 
@@ -243,7 +266,8 @@ function renderTrade() {
 // ---- trade ideas by club. The server works out every idea (see trade_ideas in app.py); this just draws them.
 async function loadIdeas() {
   const request = ++ideasRequest;
-  $("ideasBody").innerHTML = `<p class="sub">Finding trade ideas…</p>`;
+  $("ideasBody").innerHTML = $("targetsBody").innerHTML = `<p class="sub">Finding trade ideas…</p>`;
+  $("targetsMore").classList.add("hidden");
   const params = new URLSearchParams({ league: DATA.league_id, view: DATA.view });
   if (keepIds.length) params.set("keep", keepIds.join(","));
   try {
@@ -258,7 +282,7 @@ async function loadIdeas() {
     renderIdeas();
   } catch (e) {
     if (request !== ideasRequest) return;
-    $("ideasBody").innerHTML = `<div class="error" role="alert">${esc(e.message)}</div>`;
+    $("ideasBody").innerHTML = $("targetsBody").innerHTML = `<div class="error" role="alert">${esc(e.message)}</div>`;
   }
 }
 
@@ -312,8 +336,33 @@ function clubHtml(c) {
     </details>`;
 }
 
+// the ranked trade targets for the chosen position (the server ranks them, see by_position in trade_ideas)
+function targetHtml(p, rank) {
+  return `
+    <div class="cplayer">
+      <span class="pname"><span class="rank">${rank}</span>${esc(p.name)} <span class="pos">${esc(p.pos)}, ${esc(p.club)}, ${p.total} pts</span></span>
+      <span class="owner">${esc(p.owner_name ?? `Team ${p.owner}`)}</span>
+      <span class="score">${p.score.toFixed(0)}</span>
+      ${ideaHtml(p)}
+    </div>`;
+}
+
+function renderTargets() {
+  if (!IDEAS) return;
+  const rows = IDEAS.by_position?.[state.targetPos] ?? [];
+  const shown = rows.slice(0, state.targetsShown);
+  const word = { DEF: "defender", MID: "midfielder", FWD: "forward" }[state.targetPos];
+  $("targetsBody").innerHTML = rows.length
+    ? `<div class="tlist">${shown.map((p, i) => targetHtml(p, i + 1)).join("")}</div>`
+    : `<p class="sub">No ${word} trade would lift your best eleven right now.</p>`;
+  $("targetsMore").classList.toggle("hidden", rows.length <= shown.length);
+  $("targetsMore").textContent = `Show more (${rows.length - shown.length} left)`;
+  document.querySelectorAll("#posTabs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.pos === state.targetPos));
+}
+
 function renderIdeas() {
   if (!IDEAS) return;
+  renderTargets();
   const clubs = [...IDEAS.clubs];
   if (state.ideasSort === "best") {
     clubs.sort((a, b) => (b.best_gain ?? -1) - (a.best_gain ?? -1) || a.club.localeCompare(b.club));
@@ -413,6 +462,20 @@ $("ideaSort").addEventListener("click", e => {
 $("ideasBody").addEventListener("click", e => {
   const b = e.target.closest("button[data-get]");
   if (b) useIdea(b);
+});
+$("targetsBody").addEventListener("click", e => {
+  const b = e.target.closest("button[data-get]");
+  if (b) useIdea(b);
+});
+$("posTabs").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  state.targetPos = b.dataset.pos;
+  state.targetsShown = TARGETS_PAGE;
+  renderTargets();
+});
+$("targetsMore").addEventListener("click", () => {
+  state.targetsShown += TARGETS_PAGE;
+  renderTargets();
 });
 // remember which clubs are open (the toggle event doesn't bubble, so listen while it travels down)
 $("ideasBody").addEventListener("toggle", e => {

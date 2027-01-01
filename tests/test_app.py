@@ -1750,6 +1750,109 @@ def test_trade_ideas_endpoint_claims_free_agents_and_honours_keep(fake_api, monk
     assert idea_for(kept, 2)["claim"] is None          # his only possible drop is kept
 
 
+# ---------------------------------------------------------------- trade targets by position
+
+def target_ids(out, pos):
+    """The player IDs in one position's ranked trade targets, in order."""
+    return [r["id"] for r in out["by_position"][pos]]
+
+
+def test_trade_targets_are_ranked_by_position_with_the_biggest_lift_first():
+    # my bench players (8, 7, 13) are poor, and their MIDs 108 and 109, DEF 107 and FWD 113 are better
+    players = with_scores(club_league(), {8: 30, 108: 80, 109: 65, 7: 30, 107: 70, 13: 30, 113: 85})
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    assert list(out["by_position"]) == ["DEF", "MID", "FWD"]                 # no goalkeepers
+    assert target_ids(out, "MID")[:2] == [108, 109]
+    lifts = [r["idea"]["me"] for r in out["by_position"]["MID"]]
+    assert lifts == sorted(lifts, reverse=True) and lifts[0] > lifts[1] > 0
+    assert target_ids(out, "DEF") == [107] and target_ids(out, "FWD") == [113]
+
+
+def test_every_target_is_in_its_own_position_and_has_a_trade_idea():
+    players = club_league()
+    for p in players:                                  # uneven ratings, so there is plenty to find
+        p["score"] = 30 + (p["id"] * 7) % 50
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    for pos, rows in out["by_position"].items():
+        assert rows, pos
+        assert all(r["pos"] == pos and r["idea"] and r["owner"] == 200 for r in rows)
+        lifts = [r["idea"]["me"] for r in rows]
+        assert lifts == sorted(lifts, reverse=True)
+
+
+def test_trade_targets_are_the_same_rows_the_clubs_show_and_say_which_club():
+    players = with_scores(club_league({108: "CHE", 109: "MUN"}), {8: 30, 108: 80, 109: 65})
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    assert [(r["id"], r["club"]) for r in out["by_position"]["MID"]][:2] == [(108, "CHE"), (109, "MUN")]
+    assert out["by_position"]["MID"][0] == idea_for(out, 108)
+
+
+def test_trade_targets_leave_out_my_players_free_agents_and_players_who_would_not_help():
+    players = free_agents(with_scores(club_league(), {8: 30, 108: 80, 109: 80, 110: 50}), {109})
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    ids = target_ids(out, "MID")
+    assert 108 in ids                                          # the good one
+    assert 109 not in ids                                      # a free agent is a claim, not a trade
+    assert 110 not in ids and 111 not in ids                   # rated 50: no lift
+    assert not {8, 9, 10, 11, 12} & set(ids)                   # my own players
+
+
+def test_equally_good_targets_are_ranked_by_rating_then_name():
+    players = with_scores(club_league(), {8: 30, 108: 80, 109: 80})
+    out = app.trade_ideas(players, 100, IDEA_MANAGERS)
+    rows = out["by_position"]["MID"]
+    assert [r["id"] for r in rows][:2] == [108, 109]           # the same lift and the same rating: by name
+    assert rows[0]["idea"]["me"] == rows[1]["idea"]["me"]
+    players = with_scores(club_league(), {8: 30, 108: 80, 109: 80, 110: 84})
+    tied = [r["id"] for r in app.trade_ideas(players, 100, IDEA_MANAGERS)["by_position"]["MID"]]
+    assert tied[0] == 110                                      # the bigger lift first
+
+
+def test_trade_targets_never_offer_a_kept_player_and_can_be_empty():
+    players = with_scores(club_league(), {8: 30, 108: 80})
+    with_keep = app.trade_ideas(players, 100, IDEA_MANAGERS, keep={8})
+    assert [r["idea"]["give"] for r in with_keep["by_position"]["MID"]] == [9]       # the next weakest
+    everyone = {8, 9, 10, 11, 12}
+    assert app.trade_ideas(players, 100, IDEA_MANAGERS, keep=everyone)["by_position"]["MID"] == []
+    nothing = app.trade_ideas(club_league(), 100, IDEA_MANAGERS)  # everyone rates 50: no lift
+    assert nothing["by_position"] == {"DEF": [], "MID": [], "FWD": []}
+
+
+def test_trade_targets_keep_each_players_other_options():
+    players = option_league(70)
+    mid = app.trade_ideas(players, 100, IDEA_MANAGERS)["by_position"]["MID"]
+    assert len(mid[0]["offers"]) == app.TRADE_OPTIONS and mid[0]["idea"] == mid[0]["offers"][0]
+
+
+def test_the_trade_ideas_endpoint_sends_the_targets_and_follows_keep(two_managers, monkeypatch):
+    inner = app.get_json
+
+    def stronger_rival_player(url):
+        data = inner(url)
+        if "draft" in url and "bootstrap" in url:
+            elements = [dict(e, form="9.0") if e["id"] == 2 else e for e in data["elements"]]
+            return {**data, "elements": elements}
+        return data
+
+    monkeypatch.setattr(app, "get_json", stronger_rival_player)
+    client = app.app.test_client()
+    data = client.get("/api/team/100/trade-ideas?league=123").get_json()
+    assert set(data["by_position"]) == {"DEF", "MID", "FWD"}
+    assert [r["id"] for r in data["by_position"]["MID"]] == [2]
+    target = data["by_position"]["MID"][0]
+    assert target["club"] == "CHE" and target["idea"]["give"] == 1
+    kept = client.get("/api/team/100/trade-ideas?league=123&keep=1").get_json()
+    assert kept["by_position"]["MID"] == []                    # my only midfielder is kept
+
+
+def test_the_trade_page_has_position_tabs_for_the_targets():
+    page = app.app.test_client().get("/trade").data.decode()
+    assert "Trade targets by position" in page and 'id="posTabs"' in page and "function renderTargets" in page
+    for pos in ("DEF", "MID", "FWD"):
+        assert f'data-pos="{pos}"' in page
+    assert 'data-pos="GKP"' not in page
+
+
 # ---------------------------------------------------------------- more than one option per player
 
 def option_league(star_score):

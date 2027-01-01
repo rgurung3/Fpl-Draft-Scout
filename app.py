@@ -909,6 +909,7 @@ def week_lineups(players, me, next_gw):
 TRADE_MIN_GAIN = 0.5  # my best-eleven strength must rise this much for a trade to count as better
 FAIR_MARGIN = 0.5     # a trade is fair if their best-eleven strength drops by no more than this
 TRADE_OPTIONS = 3     # a trade idea lists up to this many players I could give for him (biggest lift first)
+TRADE_POSITIONS = ("DEF", "MID", "FWD")   # the positions that get their own ranked list of trade targets
 
 TRADE_MESSAGES = {
     "good_and_fair": "Good for you and fair: worth offering.",
@@ -1076,9 +1077,12 @@ def trade_ideas(players, me, managers, keep=()):
 
     Returns {"me": my team ID, "clubs": [{"club": "ARS", "best_gain": the biggest
     lift among the club's trade ideas or None, "best_claim": the biggest lift
-    among its claims or None, "players": [...]}]}, clubs A-Z and players in squad
-    order (GKP first), best first. Each player is {id, name, pos, score, total,
-    chance, news, owner, owner_name, mine, idea, offers, claim}; idea is None or {give,
+    among its claims or None, "players": [...]}], "by_position": {"DEF": [...],
+    "MID": [...], "FWD": [...]}}, clubs A-Z and players in squad
+    order (GKP first), best first. by_position holds the same players, but only the
+    ones with a trade idea, across all clubs, the biggest lift first (a tie: the offer
+    that costs them least, then the higher rated player). Each player is {id, name, club, pos,
+    score, total, chance, news, owner, owner_name, mine, idea, offers, claim}; idea is None or {give,
     give_name, me, them, verdict, small}, where me and them are the change in each best
     eleven's strength and verdict is the same one the analyzer would give; offers is
     the list of such ideas, best first (idea is its first), [] if there is none; claim
@@ -1101,9 +1105,9 @@ def trade_ideas(players, me, managers, keep=()):
         for p in squad:
             other = p["owner"] is not None and p["owner"] != me
             offers = best_offers(players, me, p, mine, keep) if other else []
-            rows.append({"id": p["id"], "name": p["name"], "pos": p["pos"], "score": p["score"],
-                         "total": p["total"], "chance": p["chance"], "news": p.get("news", ""),
-                         "owner": p["owner"], "owner_name": names.get(p["owner"]),
+            rows.append({"id": p["id"], "name": p["name"], "club": club, "pos": p["pos"],
+                         "score": p["score"], "total": p["total"], "chance": p["chance"],
+                         "news": p.get("news", ""), "owner": p["owner"], "owner_name": names.get(p["owner"]),
                          "mine": p["owner"] == me,
                          "idea": offers[0] if offers else None, "offers": offers,
                          "claim": claim_idea(players, me, p, mine, before, keep)
@@ -1112,7 +1116,11 @@ def trade_ideas(players, me, managers, keep=()):
         claims = [r["claim"]["me"] for r in rows if r["claim"]]
         out.append({"club": club, "best_gain": max(gains) if gains else None,
                     "best_claim": max(claims) if claims else None, "players": rows})
-    return {"me": me, "clubs": out}
+    targets = [r for club in out for r in club["players"] if r["idea"]]
+    by_position = {pos: sorted((r for r in targets if r["pos"] == pos),
+                               key=lambda r: (-r["idea"]["me"], -r["idea"]["them"], -r["score"], r["name"]))
+                   for pos in TRADE_POSITIONS}
+    return {"me": me, "clubs": out, "by_position": by_position}
 
 
 # ---------------------------------------------------------------- back in play (returning players)

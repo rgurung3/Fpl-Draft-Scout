@@ -133,6 +133,18 @@ Then it gives one of four verdicts:
 - **Barely changes your team**: probably not worth the hassle.
 - **Makes your team weaker.**
 
+### Trade targets by position
+
+At the top of the trade page, **Trade targets by position** ranks every player
+another manager owns who would lift your best eleven, one position at a time:
+**Defenders**, **Midfielders** or **Forwards** (no goalkeepers, you only play
+one). The biggest lift comes first, ten show at first and **Show more** adds ten
+more. Each row shows the player, his club, his owner, his rating and the same
+offer as the club list below (who to give, your change and theirs, **Fair** or
+**They'd lose**, the other options, and **Check this trade**). It follows the
+Next 5 / Until the break choice and your Keep list. Free agents aren't trades,
+so they stay in the main page's Players by club.
+
 ### Trade ideas by club
 
 Above the analyzer, every Premier League club is listed A-Z (or best trades
