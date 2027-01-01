@@ -1588,10 +1588,13 @@ def season_awards(played, names, place, luck):
     steady = min(regulars, key=lambda e: (spread(scored[e]), place[e]))
     wild = max(regulars, key=lambda e: (spread(scored[e]), -place[e]))
     low, high = (lambda e: min(scored[e])), (lambda e: max(scored[e]))
+    stray = spread(scored[steady])     # the best and worst week alone say little, so Mr Consistent gives this
     awards = [
         award("machine", "Points machine", best, f"{average(scored[best]):.1f} points a week"),
         award("fortress", "Fortress", tight, f"only {average(conceded[tight]):.1f} conceded a week"),
-        award("steady", "Mr Consistent", steady, f"always between {low(steady)} and {high(steady)}"),
+        award("steady", "Mr Consistent", steady,
+              f"usually within {points_text(round(stray) if stray >= 1 else round(stray, 1))} "
+              f"of their {average(scored[steady]):.1f} average"),
         award("wild", "Boom or Bust", wild, f"anything from {low(wild)} to {high(wild)}"),
     ]
     robbed = luck[-1] if luck else None

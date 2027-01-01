@@ -4684,12 +4684,22 @@ def test_awards_go_to_the_best_and_worst_of_each_kind():
     got = {k: (a["team"], a["detail"]) for k, a in awards.items()}
     assert got == {"machine": ("Team 1", "60.0 points a week"),
                    "fortress": ("Team 3", "only 44.7 conceded a week"),    # 30, 62 and 42 conceded
-                   "steady": ("Team 2", "always between 40 and 42"),
+                   "steady": ("Team 2", "usually within 0.8 points of their 41.0 average"),   # 40, 41 and 42
                    "wild": ("Team 4", "anything from 30 to 50"),
                    "unlucky": ("Team 2", "0 league points, deserved 3")}
     assert awards["machine"]["entry_id"] == 1 and awards["machine"]["title"] == "Points machine"
     assert [a["kind"] for a in app.season_awards(AWARD_WEEKS, AWARD_NAMES, AWARD_PLACES, [])] == [
         "machine", "fortress", "steady", "wild"]
+
+
+def test_mr_consistent_says_how_far_a_typical_week_strays_not_the_best_and_worst_week():
+    # Team 2 scores 20, 30, 40 (an average of 30, straying about 8); Team 1 scores 10, 40, 70 (about 25)
+    played = played_weeks([(1, 1, 10, 2, 20), (2, 1, 40, 2, 30), (3, 1, 70, 2, 40)])
+    awards = awards_by_kind(played)
+    assert (awards["steady"]["team"], awards["steady"]["detail"]) == (
+        "Team 2", "usually within 8 points of their 30.0 average")
+    assert (awards["wild"]["team"], awards["wild"]["detail"]) == ("Team 1", "anything from 10 to 70")
+    assert "between" not in awards["steady"]["detail"]
 
 
 def test_awards_wait_for_enough_gameweeks():
